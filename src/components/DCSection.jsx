@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { confirmDelete } from '../utils/confirmDelete'
 import { gasApi, isGasReady } from '../utils/gasApi'
 import './InvestmentSection.css'
 
@@ -56,6 +57,8 @@ function EvalSection({ account, onUpdate }) {
   }
 
   const removeRecord = (id) => {
+    const r = account.records.find(x => x.id === id)
+    if (!confirmDelete(`${account.institution || 'DC'} ${r?.yearMonth || ''} の評価額`)) return
     onUpdate({ ...account, records: account.records.filter(r => r.id !== id) })
   }
 
@@ -385,6 +388,8 @@ export default function DCSection() {
   }
 
   const removeAccount = (id) => {
+    const a = accounts.find(x => x.id === id)
+    if (!confirmDelete(a?.institution || 'このDC口座', '評価額の記録もすべて消えます')) return
     setAccounts(p => p.filter(a => a.id !== id))
     setSaveStatus('idle')
   }

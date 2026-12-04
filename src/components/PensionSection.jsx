@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { confirmDelete } from '../utils/confirmDelete'
 import { gasApi, isGasReady } from '../utils/gasApi'
 import './InvestmentSection.css'
 import './PensionSection.css'
@@ -200,6 +201,8 @@ export default function PensionSection() {
   }
 
   const removeRecord = (id) => {
+    const r = records.find(x => x.id === id)
+    if (!confirmDelete(`ねんきん定期便 ${r?.yearMonth || ''} の記録`)) return
     setRecords(p => p.filter(r => r.id !== id))
     setSaveStatus('idle')
   }

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { confirmDelete, isBlank } from '../utils/confirmDelete'
 import { gasApi, isGasReady } from '../utils/gasApi'
 import './InvestmentSection.css'
 
@@ -85,6 +86,8 @@ function EvalSection({ fund, onUpdate }) {
   }
 
   const removeRecord = (id) => {
+    const r = fund.records.find(x => x.id === id)
+    if (!confirmDelete(`${fund.name || 'このファンド'} ${r?.yearMonth || ''} の評価額`)) return
     onUpdate({ ...fund, records: fund.records.filter(r => r.id !== id) })
   }
 
@@ -191,6 +194,8 @@ function MasterSection({ fund, onUpdate }) {
   }
 
   const removePeriod = (id) => {
+    const p = fund.schedule.find(x => x.id === id)
+    if (!isBlank(p?.amount) && !confirmDelete('この積立期間', `積立額 ${Number(p.amount).toLocaleString()}円/月`)) return
     onUpdate({ ...fund, schedule: fund.schedule.filter(p => p.id !== id) })
   }
 
@@ -523,6 +528,8 @@ export default function InvestmentSection() {
   }
 
   const removeFund = (id) => {
+    const f = funds.find(x => x.id === id)
+    if (!confirmDelete(f?.name || 'このファンド', '積立設定と評価額の記録もすべて消えます')) return
     setFunds(p => p.filter(f => f.id !== id))
     setSaveStatus('idle')
   }
