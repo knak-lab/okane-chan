@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { confirmDelete, isBlank } from '../utils/confirmDelete'
 import { gasApi, isGasReady } from '../utils/gasApi'
 import { fromGas, toGas } from '../utils/insuranceUtils'
 import './InsuranceSection.css'
@@ -50,7 +51,12 @@ function InfoSection({ ins, onChange }) {
 // ── 解約返戻金テーブル ──
 function SurrenderSection({ ins, onChange }) {
   const addRow    = () => onChange({ ...ins, surrenderValues: [...ins.surrenderValues, newSurrenderRow()] })
-  const removeRow = (id) => onChange({ ...ins, surrenderValues: ins.surrenderValues.filter(s => s.id !== id) })
+  const removeRow = (id) => {
+    const s = ins.surrenderValues.find(x => x.id === id)
+    if (!isBlank(s?.year, s?.lumpSumUSD, s?.installmentYears, s?.installmentAmtUSD)
+      && !confirmDelete(`解約返戻金 ${s.year || ''} の行`)) return
+    onChange({ ...ins, surrenderValues: ins.surrenderValues.filter(s => s.id !== id) })
+  }
   const updRow    = (id, f, v) => onChange({ ...ins, surrenderValues: ins.surrenderValues.map(s => s.id !== id ? s : { ...s, [f]: v }) })
 
   return (
@@ -90,7 +96,12 @@ function SurrenderSection({ ins, onChange }) {
 // ── 年払い記録 ──
 function PaymentSection({ ins, onChange }) {
   const addRow    = () => onChange({ ...ins, payments: [...ins.payments, newPaymentRow()] })
-  const removeRow = (id) => onChange({ ...ins, payments: ins.payments.filter(p => p.id !== id) })
+  const removeRow = (id) => {
+    const p = ins.payments.find(x => x.id === id)
+    if (!isBlank(p?.yearMonth, p?.amtUSD, p?.rate, p?.amtJPY)
+      && !confirmDelete(`${p.yearMonth || ''} の払込記録`)) return
+    onChange({ ...ins, payments: ins.payments.filter(p => p.id !== id) })
+  }
   const updRow    = (id, f, v) => {
     onChange({
       ...ins,
@@ -223,6 +234,8 @@ export default function InsuranceSection() {
   }
 
   const removeInsurance = (id) => {
+    const i = insurances.find(x => x.id === id)
+    if (!confirmDelete(i?.name || 'この保険', '解約返戻金表と払込記録もすべて消えます')) return
     setInsurances(p => p.filter(ins => ins.id !== id))
     setSaveStatus('idle')
   }

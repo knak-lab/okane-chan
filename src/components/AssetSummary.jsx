@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react'
+import { confirmDelete, isBlank } from '../utils/confirmDelete'
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
   PieChart, Pie, Cell,
@@ -179,6 +180,8 @@ export default function AssetSummary() {
     setExpanded(p => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n })
 
   const removeAccount = (id) => {
+    const a = accounts.find(x => x._id === id)
+    if (!confirmDelete(a?.口座名 || 'この口座', '月ごとの残高履歴もすべて消えます')) return
     setAccounts(p => p.filter(a => a._id !== id))
     setExpanded(p => { const n = new Set(p); n.delete(id); return n })
     if (editId === id) setEditId(null)
@@ -228,6 +231,9 @@ export default function AssetSummary() {
   }
 
   const removeRecord = (accountId, month) => {
+    const a = accounts.find(x => x._id === accountId)
+    const r = a?.records.find(x => x.month === month)
+    if (!isBlank(r?.amount) && !confirmDelete(`${a?.口座名 || ''} ${month} の残高`)) return
     setAccounts(p => p.map(a =>
       a._id !== accountId ? a : { ...a, records: a.records.filter(r => r.month !== month) }
     ))
