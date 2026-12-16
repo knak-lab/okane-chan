@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { WHATIF_FIELDS, whatIfField, currentValue } from '../utils/lpChecks'
+import { whatIfFieldsFor, whatIfField, currentValue } from '../utils/lpChecks'
 import { goTo, GO_LABEL } from '../utils/nav'
 import './LPCheck.css'
 
@@ -82,6 +82,7 @@ function ResultLine({ base, s, endAge }) {
 export default function LPCheck({ checks, results, simParams, events, whatIfs, setWhatIfs }) {
   const { data, plan } = checks
   const base = results.base.s
+  const WHATIF_FIELDS = whatIfFieldsFor(simParams)
 
   const update = (id, patch) => setWhatIfs(ws => ws.map(w => (w.id === id ? { ...w, ...patch } : w)))
   const remove = (id) => setWhatIfs(ws => ws.filter(w => w.id !== id))

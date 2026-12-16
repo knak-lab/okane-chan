@@ -174,20 +174,24 @@ export const WHATIF_FIELDS = [
   { key: 'wifePensionMonthly', label: '妻の年金',            unit: '円/月', target: 'p' },
   { key: 'returnRate',        label: '投資の想定利回り',     unit: '%/年', target: 'p' },
   { key: 'inflationRate',     label: '物価上昇率',           unit: '%/年', target: 'p' },
-  { key: 'incomeGrowth',      label: '収入の伸び率',         unit: '%/年', target: 'p' },
+  { key: 'incomeGrowth',      label: '収入の伸び率',         unit: '%/年', target: 'p' , oldWork: true },
   { key: 'myIncome',          label: 'あなたの年収（手取り／額面は設定どおり）',   unit: '円/年', target: 'p' },
   { key: 'monthlyExpense',    label: '生活費（安心＋彩り）', unit: '円/月', target: 'p' },
   { key: 'yutoriAnnual',      label: 'ときめき＋冒険',       unit: '円/年', target: 'p' },
   { key: 'monthlyRent',       label: '家賃',                 unit: '円/月', target: 'p' },
   { key: 'extraSaving',       label: '追加の積立',           unit: '円/月', target: 'p' },
   { key: 'lifeExpectancy',    label: '想定寿命',             unit: '歳',   target: 'p', simKey: 'endAge' },
-  { key: 'meRaiseStopAge',    label: 'あなたの昇給が止まる年齢', unit: '歳',  target: 'work', who: 'me',   field: 'raiseStopAge' },
-  { key: 'meReducedRate',     label: 'あなたの減額後の給料',  unit: '%',    target: 'work', who: 'me',   field: 'reducedRate' },
-  { key: 'meLateIncome',      label: 'あなたの65歳以降の年収', unit: '円/年', target: 'work', who: 'me',   field: 'lateIncome' },
+  { key: 'meRaiseStopAge',    label: 'あなたの昇給が止まる年齢', unit: '歳',  target: 'work', who: 'me',   field: 'raiseStopAge' , oldWork: true },
+  { key: 'meReducedRate',     label: 'あなたの減額後の給料',  unit: '%',    target: 'work', who: 'me',   field: 'reducedRate' , oldWork: true },
+  { key: 'meLateIncome',      label: 'あなたの65歳以降の年収', unit: '円/年', target: 'work', who: 'me',   field: 'lateIncome' , oldWork: true },
   { key: 'meLateUntil',       label: 'あなたが働くのをやめる年齢', unit: '歳', target: 'work', who: 'me',   field: 'lateUntil' },
-  { key: 'wifeReducedRate',   label: '妻の減額後の給料',      unit: '%',    target: 'work', who: 'wife', field: 'reducedRate' },
-  { key: 'wifeLateIncome',    label: '妻の65歳以降の年収',    unit: '円/年', target: 'work', who: 'wife', field: 'lateIncome' },
+  { key: 'wifeReducedRate',   label: '妻の減額後の給料',      unit: '%',    target: 'work', who: 'wife', field: 'reducedRate' , oldWork: true },
+  { key: 'wifeLateIncome',    label: '妻の65歳以降の年収',    unit: '円/年', target: 'work', who: 'wife', field: 'lateIncome' , oldWork: true },
   { key: 'wifeLateUntil',     label: '妻が働くのをやめる年齢', unit: '歳',   target: 'work', who: 'wife', field: 'lateUntil' },
+  // 「収入の切り替え」（◯歳から 年◯円）で入れているとき用
+  { key: 'meStep60',          label: 'あなたの60歳からの年収', unit: '円/年', target: 'step', who: 'me',   age: 60, stepWork: true },
+  { key: 'meStep65',          label: 'あなたの65歳からの年収', unit: '円/年', target: 'step', who: 'me',   age: 65, stepWork: true },
+  { key: 'wifeStep65',        label: '妻の65歳からの年収',     unit: '円/年', target: 'step', who: 'wife', age: 65, stepWork: true },
   { key: 'homeTotal',         label: '家の予算（土地＋建物）', unit: '円',  target: 'homeTotal' },
   { key: 'loanYears',         label: 'ローン期間',           unit: '年',   target: 'home' },
   { key: 'loanRate',          label: 'ローン金利',           unit: '%/年', target: 'home' },
@@ -196,12 +200,35 @@ export const WHATIF_FIELDS = [
 ]
 export const whatIfField = (key) => WHATIF_FIELDS.find(f => f.key === key)
 
+// 収入を「◯歳から 年◯円」の切り替えで入れているか
+const isStepWork = (simParams) => Array.isArray(simParams?.work?.me?.steps)
+// 今の入れ方で使える もしもの項目（切り替えのときは伸び率・減額などの旧項目を出さない）
+export const whatIfFieldsFor = (simParams) => WHATIF_FIELDS.filter(f => (isStepWork(simParams) ? !f.oldWork : !f.stepWork))
+
+// 切り替えの その年齢の年収（切り替えが無ければ base）
+const stepAt = (w, age, base) => {
+  const s = (w?.steps || []).filter(x => age >= Number(x.age)).sort((a, b) => Number(b.age) - Number(a.age))[0]
+  return s ? Number(s.income) || 0 : base
+}
+// 切り替えで、その年齢から 年v円にする（その年齢ちょうどの切り替えを置き換える）
+const setStep = (w, age, v) => ({
+  ...w, steps: [...(w?.steps || []).filter(x => Number(x.age) !== age), { id: `st${age}`, age, income: v }],
+})
+// 切り替えで、働くのをやめる年齢（最後の切り替えが0円ならその年齢、それ以外は100歳）
+const stopAgeOf = (w) => {
+  const st = [...(w?.steps || [])].sort((a, b) => Number(a.age) - Number(b.age))
+  const last = st[st.length - 1]
+  return last && !(Number(last.income) > 0) ? Number(last.age) : 100
+}
+
 // 今の値（もしも欄に新しく追加したときの初期値に使う）
 export function currentValue(key, simParams, events) {
   const f = whatIfField(key)
   if (!f) return 0
   if (f.target === 'home') return Number(events.home?.[key]) || 0
   if (f.target === 'homeTotal') return (Number(events.home?.landPrice) || 0) + (Number(events.home?.buildingPrice) || 0)
+  if (f.target === 'step') return stepAt(simParams.work?.[f.who], f.age, f.who === 'me' ? Number(simParams.myIncome) || 0 : 0)
+  if (f.target === 'work' && isStepWork(simParams) && f.field === 'lateUntil') return stopAgeOf(simParams.work?.[f.who])
   if (f.target === 'work') return Number(simParams.work?.[f.who]?.[f.field]) || 0
   return Number(simParams[f.simKey || key]) || 0
 }
@@ -227,6 +254,15 @@ export function applyWhatIfs(simParams, events, conds) {
       const k = land + bld > 0 ? (Number(c.value) || 0) / (land + bld) : 0
       ev.home.landPrice = land * k
       ev.home.buildingPrice = bld * k
+    }
+    else if (f.target === 'step') {
+      p.work = { ...p.work, [f.who]: setStep(p.work?.[f.who], f.age, Number(c.value) || 0) }
+    }
+    else if (f.target === 'work' && isStepWork(p) && f.field === 'lateUntil') {
+      // 切り替えのとき：その年齢以降の切り替えを消して、その年齢から0円にする
+      const v = Number(c.value) || 0
+      const w = p.work?.[f.who]
+      p.work = { ...p.work, [f.who]: { ...w, steps: [...(w?.steps || []).filter(x => Number(x.age) < v), { id: `st${v}`, age: v, income: 0 }] } }
     }
     else if (f.target === 'work') {
       p.work = { ...p.work, [f.who]: { ...p.work?.[f.who], [f.field]: Number(c.value) || 0 } }
@@ -294,8 +330,10 @@ const LEVERS = [
   { key: 'homeTotal',         label: '家の予算（土地＋建物）',  limit: c => c * 0.5, step: 100_000, fmt: manFmt, needHome: true },
   { key: 'monthlyExpense',    label: '今の生活費（安心＋彩り）', limit: c => c * 0.6, step: 1_000,   fmt: v => `月${yenFmt(v)}` },
   { key: 'retireExpenseRate', label: '退職後の生活費',          limit: () => 50,      step: 1,       fmt: v => `${Math.round(v)}%` },
-  { key: 'meReducedRate',     label: 'あなたの60歳からの給料',   limit: () => 100,     step: 1,       fmt: v => `${Math.round(v)}%` },
-  { key: 'meLateIncome',      label: 'あなたの65歳以降の年収',   limit: () => 6_000_000, step: 10_000, fmt: v => `年${manFmt(v)}` },
+  { key: 'meReducedRate',     label: 'あなたの60歳からの給料',   limit: () => 100,     step: 1,       fmt: v => `${Math.round(v)}%`, oldWork: true },
+  { key: 'meLateIncome',      label: 'あなたの65歳以降の年収',   limit: () => 6_000_000, step: 10_000, fmt: v => `年${manFmt(v)}`, oldWork: true },
+  { key: 'meStep60',          label: 'あなたの60歳からの年収',   limit: c => Math.max(c, 8_000_000), step: 10_000, fmt: v => `年${manFmt(v)}`, stepWork: true },
+  { key: 'meStep65',          label: 'あなたの65歳からの年収',   limit: () => 6_000_000, step: 10_000, fmt: v => `年${manFmt(v)}`, stepWork: true },
   { key: 'meLateUntil',       label: 'あなたが働くのをやめる年齢', limit: () => 75,    step: 1,       fmt: v => `${Math.round(v)}歳` },
   { key: 'pensionStartAge',   label: 'あなたの年金の受給開始',   limit: () => 75,      step: 1,       fmt: v => `${Math.round(v)}歳` },
   { key: 'extraSaving',       label: '支出を減らして定年まで積み立てる額', limit: () => 500_000, step: 1_000,  fmt: v => `月${yenFmt(v)}` },
@@ -309,6 +347,7 @@ export function seekAll(simParams, events, simulate, judge) {
   const out = []
   for (const lv of LEVERS) {
     if (lv.needHome && !events.home?.enabled) continue
+    if (isStepWork(simParams) ? lv.oldWork : lv.stepWork) continue
     const from = currentValue(lv.key, simParams, events)
     const limit = lv.limit(from)
     if (Math.abs(limit - from) < lv.step) continue
