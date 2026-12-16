@@ -34,7 +34,9 @@ export const FP_PLAN = {
     enabled: true, useHomest: true, yearsFromNow: 1,
     landPrice: 26_000_000, buildingPrice: 36_000_000, miscCost: 1_800_000,
     downPayment: 8_800_000, gift: 4_400_000,
-    loanYears: 35, loanRate: 1.7, stopRent: true,
+    // ローンは JAいるま野（事前相談 2026-12-04）：借入5,500万円・35年・変動1.135%（手数料定率型）＋ 団信の特約0.1%
+    //   借入額を決めるので、homest の総額との差は頭金（現金）になる
+    loanAmount: 55_000_000, loanYears: 35, loanRate: 1.235, stopRent: true,
     // 長期優良住宅・子育て世帯（入居の年末に19歳未満の子）
     deductLimit: 50_000_000, deductYears: 13,
     // 繰上げ返済は預金からは出さない：57歳（2041年）に債券の1,400万円、60歳（2044年）に退職金（DC）の額

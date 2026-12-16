@@ -1597,6 +1597,8 @@ export default function SimTab() {
   const dcLump = useMemo(() => dcLumpOf(simParams), [simParams])
   const homeEff = useMemo(() => ({
     ...homeBase,
+    // 借入額を決めていれば、頭金（現金で払う分）＝ 土地＋建物＋諸経費 − 借入額
+    ...(Number(homeBase.loanAmount) > 0 ? { downPayment: homePrice(homeBase) + homeFee(homeBase) - Number(homeBase.loanAmount) } : {}),
     prepays: (homeBase.prepays || []).map(r => (r.source === 'dc' ? { ...r, amount: dcLump, full: false } : r)),
   }), [homeBase, dcLump])
 
@@ -2227,9 +2229,11 @@ export default function SimTab() {
                   ? <p className="sim-ef-note">諸経費 {fmt(homeEff.miscCost)}（「家」タブで入力した額。借入金に入れる）</p>
                   : <EventNumField label="諸経費" unit="% （物件価格に対して。借入金に入れる。「家」タブで金額を入れるとそちらを使う）"
                       value={home.feeRate} onChange={v => setHome(p => ({ ...p, feeRate: v }))} />}
+                <EventNumField label="借入額" unit="円（0なら 土地＋建物＋諸経費−頭金。決めると頭金はその残り）" wide
+                  value={home.loanAmount || 0} onChange={v => setHome(p => ({ ...p, loanAmount: v }))} />
                 <EventNumField label="ローン期間" unit="年"
                   value={home.loanYears} onChange={v => setHome(p => ({ ...p, loanYears: v }))} />
-                <EventNumField label="ローン金利" unit="% / 年"
+                <EventNumField label="ローン金利" unit="% / 年（団信の特約の上乗せも含めて）"
                   value={home.loanRate} onChange={v => setHome(p => ({ ...p, loanRate: v }))} />
                 <Prepays rows={home.prepays || []} onChange={rows => setHome(p => ({ ...p, prepays: rows }))}
                   defaultAge={Math.max(params.retireAge, homeBuyAge + Number(home.deductYears ?? 13))}
