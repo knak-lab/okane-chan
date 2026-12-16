@@ -169,6 +169,18 @@ const homeFee = (home) => (home.miscCost != null ? Number(home.miscCost) : homeP
 // 借入金＝土地＋建物＋諸経費−頭金（諸経費もローンに入れ、頭金で相殺する）
 const loanPrincipal = (home) => homePrice(home) + homeFee(home) - Number(home.downPayment)
 
+// DC（退職金）を一時金で受け取る額（runSim と同じ増やし方）。年金で受け取る場合は0
+function dcLumpOf(p) {
+  if (p.dcMode === 'annuity') return 0
+  const r = (Number(p.returnRate) || 0) / 100
+  const dcAge = Math.max(Number(p.dcReceiveAge) || p.startAge, p.startAge)
+  let dc = Number(p.dcAssets) || 0
+  for (let age = p.startAge; age <= dcAge; age++) {
+    dc += Math.max(0, dc) * r + (age < dcAge && age < p.retireAge ? (Number(p.monthlyDCInvest) || 0) * 12 : 0)
+  }
+  return Math.round(dc)
+}
+
 // ローンの返済スケジュール（繰上げ返済込み）。k＝購入から何年目か（0が購入の年）
 //   毎月の元利均等返済を12か月分まとめ、年末に繰上げ返済する
 //   期間短縮：毎月の返済額はそのまま、早く終わる／返済額を減らす：終わる年はそのまま、毎月の返済額を下げる
@@ -954,7 +966,7 @@ function YenInsurance({ rows, onChange }) {
 
 // 繰上げ返済（あなたの年齢で指定）
 const newPrepay = (age) => ({ id: `p${Date.now()}`, age, amount: 5_000_000, full: false, mode: 'shorten' })
-function Prepays({ rows, onChange, defaultAge, deductEndAge, endAge, origEndAge }) {
+function Prepays({ rows, onChange, defaultAge, deductEndAge, endAge, origEndAge, dcLump }) {
   const upd = (id, patch) => onChange(rows.map(r => (r.id === id ? { ...r, ...patch } : r)))
   return (
     <div className="sim-ef">
@@ -963,16 +975,24 @@ function Prepays({ rows, onChange, defaultAge, deductEndAge, endAge, origEndAge 
         <div key={r.id} className="sim-ef-row sim-fundplan-row">
           <NumInput className="sim-mini-input" value={r.age} onChange={v => upd(r.id, { age: v })} />
           <span className="sim-ef-unit">歳で</span>
-          {r.full
+          {r.source === 'dc'
+            ? <span className="sim-ef-unit"><strong>退職金（DC）{fmt(dcLump || 0)}</strong></span>
+            : r.full
             ? <span className="sim-ef-unit"><strong>残り全部（完済）</strong></span>
             : <>
                 <NumInput className="sim-mini-input sim-mini-input--wide" value={r.amount} onChange={v => upd(r.id, { amount: v })} />
                 <span className="sim-ef-unit">円</span>
               </>}
-          <select className="sim-mini-select" value={r.full ? 'full' : r.mode}
-            onChange={e => upd(r.id, e.target.value === 'full' ? { full: true } : { full: false, mode: e.target.value })}>
+          <select className="sim-mini-select" value={r.source === 'dc' ? 'dc' : r.full ? 'full' : r.mode}
+            onChange={e => {
+              const v = e.target.value
+              upd(r.id, v === 'full' ? { full: true, source: null }
+                : v === 'dc' ? { full: false, source: 'dc', mode: 'shorten' }
+                : { full: false, source: null, mode: v })
+            }}>
             <option value="shorten">期間短縮</option>
             <option value="reduce">返済額を減らす</option>
+            <option value="dc">退職金（DC）の額で期間短縮</option>
             <option value="full">完済</option>
           </select>
           <button type="button" className="sim-row-del" onClick={() => onChange(rows.filter(x => x.id !== r.id))} aria-label="この行を消す">×</button>
@@ -1235,10 +1255,14 @@ export default function SimTab() {
   // FPプランの前提を入れる。今の設定を控えとしてスプシに保存してから上書きする
   const [fpMsg, setFpMsg] = useState('')
   const applyFpPlan = async () => {
-    if (!window.confirm(`${FP_PLAN_LABEL}の前提で、ライフプランの設定を上書きします。\n今の設定は「${BACKUP_TYPE}」として保存し、あとで戻せます。よろしいですか？`)) return
+    if (!window.confirm(`${FP_PLAN_LABEL}の前提で、ライフプランの設定を上書きします。\n初めて入れる前の設定は「${BACKUP_TYPE}」として保存してあり、あとで戻せます。よろしいですか？`)) return
     try {
-      setFpMsg('今の設定を控えに保存中…')
-      await gasApi.savePJData(BACKUP_TYPE, JSON.parse(settingsJson))
+      // 控えは最初の1回だけ保存する（2回目以降に押しても、FPプランを入れる前の設定を上書きしない）
+      const prev = await gasApi.getPJData(BACKUP_TYPE)
+      if (!prev?.data) {
+        setFpMsg('今の設定を控えに保存中…')
+        await gasApi.savePJData(BACKUP_TYPE, JSON.parse(settingsJson))
+      }
     } catch {
       setFpMsg('控えの保存に失敗したので、上書きしませんでした')
       return
@@ -1564,11 +1588,17 @@ export default function SimTab() {
     return () => window.removeEventListener('message', onMsg)
   }, [])
   const homestLinked = home.useHomest !== false && Boolean(homestPlan?.total > 0)
-  const homeEff = useMemo(() => (homestLinked
+  const homeBase = useMemo(() => (homestLinked
     ? { ...home, landPrice: homestPlan.landPrice * 10_000, buildingPrice: homestPlan.buildingPrice * 10_000, downPayment: homestPlan.downPayment * 10_000,
         miscCost: homestPlan.miscCost != null ? homestPlan.miscCost * 10_000 : null,
         gift: (Number(homestPlan.gift) || 0) * 10_000, buildExtra: (Number(homestPlan.buildExtra) || 0) * 10_000 }
     : home), [home, homestPlan, homestLinked])
+  // 繰上げ返済の「退職金（DC）の額」は、DCを一時金で受け取る額に置き換える
+  const dcLump = useMemo(() => dcLumpOf(simParams), [simParams])
+  const homeEff = useMemo(() => ({
+    ...homeBase,
+    prepays: (homeBase.prepays || []).map(r => (r.source === 'dc' ? { ...r, amount: dcLump, full: false } : r)),
+  }), [homeBase, dcLump])
 
   // ローンの返済スケジュール（画面の表示用。繰上げ返済あり／なし）
   const homeBuyAge     = params.currentAge + Number(homeEff.yearsFromNow)
@@ -2205,7 +2235,7 @@ export default function SimTab() {
                   defaultAge={Math.max(params.retireAge, homeBuyAge + Number(home.deductYears ?? 13))}
                   deductEndAge={Number(home.deductYears ?? 13) > 0 ? homeBuyAge + Number(home.deductYears ?? 13) - 1 : null}
                   endAge={homeSched.length ? homeBuyAge + homeSched.length - 1 : null}
-                  origEndAge={homeOrigSched.length ? homeBuyAge + homeOrigSched.length - 1 : null} />
+                  origEndAge={homeOrigSched.length ? homeBuyAge + homeOrigSched.length - 1 : null} dcLump={dcLump} />
                 <p className="sim-ef-note">
                   固定資産税・都市計画税（自動計算）：1〜3年目 年{fmt(propertyTaxAt(homeEff, 0))} ／ 4年目 年{fmt(propertyTaxAt(homeEff, 3))} ／ 20年目 年{fmt(propertyTaxAt(homeEff, 19))}。
                   土地は価格の70%、建物は建築費の60%（毎年少しずつ下がる）を評価額とし、住宅用地の特例と新築3年間の減額を入れた目安
