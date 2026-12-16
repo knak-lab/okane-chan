@@ -319,7 +319,7 @@ const MODEL_ASSUMPTIONS = [
   '公的年金は物価上昇率でそのまま増える（マクロ経済スライドによる目減りは考慮していない）',
   '投資は投信・DCとも同じ想定利回りで毎年一定に増える（暴落・順序リスクなし）',
   '投信は「投信の計画」の積立（月額・年齢の範囲）と取り崩し（年額）どおりに動かす。計画が無ければ資産タブの積立額を退職まで続ける',
-  '子どもの生活費（教育費以外）・妊活・固定資産税・臨時の収入/支出はライフイベントで入れた分だけ。臨時の分は物価上昇を掛けない',
+  '子どもの生活費（教育費以外）・妊活・固定資産税・臨時の収入/支出はライフイベントで入れた分だけ。家具・家電・引越し（homestの暮らしの準備）は購入の年の特別費（臨時）。臨時の分は物価上昇を掛けない',
   '債券・一時払いの外貨建て保険は、買う年に預金から移し、利回りで毎年増え、売る年に預金へ戻す（為替・解約控除・税金は考えない）',
   'お金が足りないときは 預金 → 外貨保険（一部解約。返戻金・保険料も同じ割合で減る）→ 債券 → 投信 の順に崩す。DCは受け取るまで崩せない。それでも足りない分は「足りない額」として累積する（借入の利息は考えない）',
   '家は「土地（値上がり率）＋建物（耐用年数で残存割合まで直線で減る）− ローン残高」を純資産として別に表示。生活費には使えないので、使えるお金・資産が尽きる年齢・合格ラインには入れない',
@@ -465,6 +465,8 @@ function runSim(p, events) {
         // 購入時に頭金と諸経費（物件価格×諸経費率。登記・仲介手数料・税など）を現金で払う
         // 購入の年に払うのは頭金だけ。諸経費は借入金に入っている
         if (t === bought) cost('homeDown', Number(home.downPayment))
+        // 暮らしの準備（家具・家電・引越し）：購入の年の一時的な出費（特別費）
+        if (t === bought && Number(home.livingCost) > 0) cost('oneOff', Number(home.livingCost))
         // 親などからの贈与（頭金に充てる）は購入の年の収入
         if (t === bought && Number(home.gift) > 0) { extraIncome += Number(home.gift); b.gift = Number(home.gift) }
         const yr = t >= bought ? sched[t - bought] : null
@@ -1590,7 +1592,9 @@ export default function SimTab() {
   const homestLinked = home.useHomest !== false && Boolean(homestPlan?.total > 0)
   const homeBase = useMemo(() => (homestLinked
     ? { ...home, landPrice: homestPlan.landPrice * 10_000, buildingPrice: homestPlan.buildingPrice * 10_000, downPayment: homestPlan.downPayment * 10_000,
-        miscCost: homestPlan.miscCost != null ? homestPlan.miscCost * 10_000 : null,
+        // 暮らしの準備（家具・家電・引越し）は家の費用（諸経費）から外し、購入の年の一時的な出費にする
+        miscCost: homestPlan.miscCost != null ? (homestPlan.miscCost - (Number(homestPlan.livingCost) || 0)) * 10_000 : null,
+        livingCost: (Number(homestPlan.livingCost) || 0) * 10_000,
         gift: (Number(homestPlan.gift) || 0) * 10_000, buildExtra: (Number(homestPlan.buildExtra) || 0) * 10_000 }
     : home), [home, homestPlan, homestLinked])
   // 繰上げ返済の「退職金（DC）の額」は、DCを一時金で受け取る額に置き換える
@@ -2209,6 +2213,7 @@ export default function SimTab() {
                   <p className="sim-ef-note">
                     🏡 土地 {fmt(homeEff.landPrice)} ／ 建物 {fmt(homeEff.buildingPrice)} ／ 頭金 {fmt(homeEff.downPayment)}
                     {homeEff.gift > 0 && `（うち贈与 ${fmt(homeEff.gift)}。購入の年の収入に入れる）`}
+                    {homeEff.livingCost > 0 && ` ／ 暮らしの準備 ${fmt(homeEff.livingCost)}（家具・家電・引越し。家の費用には入れず、購入の年の特別費）`}
                     （「家」タブ＝homestの予算から。変更は「家」タブで）
                   </p>
                 ) : (
