@@ -6,6 +6,7 @@ import {
 import { gasApi, isGasReady } from '../utils/gasApi'
 import { surrenderAtYears, BIRTH_YEAR, defaultPayEndYear } from '../utils/insuranceUtils'
 import { HOMEST_EMBED_URL, fromHomest } from '../utils/homest'
+import { FP_PLAN, FP_PLAN_LABEL, BACKUP_TYPE } from '../utils/fpPlan'
 import { BUCKET_CONFIG } from '../config/budget'
 import AIChat from './AIChat'
 import LPCheck from './LPCheck'
@@ -214,18 +215,18 @@ function annualLoanPayment(principal, ratePercent, years) {
   return monthly * 12
 }
 
-// 妻の手取り年収。末っ子の年齢が各段階に達するごとに上乗せする。
-// 子どもがいない／まだ生まれていない場合は、全段階を上乗せした額（フルで働ける）とする
+// 妻の手取り年収（その年の総額）。末っ子の年齢で段階が決まり、各段階の額はその年の手取りの総額（足し上げない）。
+// どの段階にも届いていない年（子が小さいうち）は「基本」の額
 function wifeIncomeAt(wife, children, t) {
   const ages = children.filter(c => c.enabled).map(c => Number(c.currentAge) + t)
-  // 子どもなし → ベースのみ。出産前（最年長の子が0歳未満）→ 働いていないので0
+  // 子どもなし → 基本のみ。出産前（最年長の子が0歳未満）→ 働いていないので0
   if (ages.length === 0) return Number(wife.base)
   if (Math.max(...ages) < 0) return 0
   const youngest = Math.min(...ages)
-  return (wife.stages || []).reduce(
-    (s, st) => s + (youngest >= Number(st.fromAge) ? Number(st.add) : 0),
-    Number(wife.base)
-  )
+  const reached = (wife.stages || [])
+    .filter(st => youngest >= Number(st.fromAge))
+    .sort((a, b) => Number(b.fromAge) - Number(a.fromAge))[0]
+  return reached ? Number(reached.add) || 0 : Number(wife.base)
 }
 
 // 60歳以降の働き方（夫婦それぞれ、本人の年齢で判定）
@@ -307,9 +308,10 @@ const MODEL_ASSUMPTIONS = [
   '投資は投信・DCとも同じ想定利回りで毎年一定に増える（暴落・順序リスクなし）',
   '投信は「投信の計画」の積立（月額・年齢の範囲）と取り崩し（年額）どおりに動かす。計画が無ければ資産タブの積立額を退職まで続ける',
   '子どもの生活費（教育費以外）・妊活・固定資産税・臨時の収入/支出はライフイベントで入れた分だけ。臨時の分は物価上昇を掛けない',
-  'お金が足りないときは 預金 → 外貨保険（一部解約。返戻金・保険料も同じ割合で減る）→ 投信 の順に崩す。DCは受け取るまで崩せない。それでも足りない分は「足りない額」として累積する（借入の利息は考えない）',
+  '債券・一時払いの外貨建て保険は、買う年に預金から移し、利回りで毎年増え、売る年に預金へ戻す（為替・解約控除・税金は考えない）',
+  'お金が足りないときは 預金 → 外貨保険（一部解約。返戻金・保険料も同じ割合で減る）→ 債券 → 投信 の順に崩す。DCは受け取るまで崩せない。それでも足りない分は「足りない額」として累積する（借入の利息は考えない）',
   '家は「土地（値上がり率）＋建物（耐用年数で残存割合まで直線で減る）− ローン残高」を純資産として別に表示。生活費には使えないので、使えるお金・資産が尽きる年齢・合格ラインには入れない',
-  '収入は「60歳以降の働き方」どおり（夫婦それぞれの年齢で、昇進などの昇給・昇給停止・減額・65歳以降の年収・引退）。昇給は「◯年後に手取り年◯円になる」で入れ、その年からは指定額に伸び率と減額の割合を掛ける。65歳以降の年収は物価では増やさない',
+  '妻の手取りは末っ子の年齢ごとの段階の額（その年の総額。足し上げず、昇給も掛けない）。収入は「60歳以降の働き方」どおり（夫婦それぞれの年齢で、昇進などの昇給・昇給停止・減額・65歳以降の年収・引退）。昇給は「◯年後に手取り年◯円になる」で入れ、その年からは指定額に伸び率と減額の割合を掛ける。65歳以降の年収は物価では増やさない',
   '働きながら年金を受け取っても減らさない（在職老齢年金の減額は考えない）。退職金・生活費の切り替えは「退職予定年齢」で行う',
   'あなたの年金は65歳の見込み額を元に、繰下げは1か月0.7%増・繰上げは1か月0.4%減で計算（妻の年金は、見込み額を入れるときは入力した額のまま、自動計算では妻も同じく増減）。自動計算は定期便のこれまでの分＋これからの年収で厚生年金・基礎年金を足す（額面は手取り÷0.77で推計）',
   '教育費は子が6〜22歳の16年間に均等割り。児童手当（0〜2歳 月1.5万・3〜18歳 月1万）は収入に入れる。高校/大学無償化・奨学金は入っていない',
@@ -328,13 +330,15 @@ function runSim(p, events) {
           insuranceLumps = [], retireExpenseRate = 100,
           fundAssets = 0, dcAssets = 0, dcReceiveAge = 60, dcMode = 'lump', dcYears = 10,
           work = DEFAULT_WORK, insurancePremiums = [], insuranceValues = {},
-          childAllowance = true, fundPlan = null } = p
+          childAllowance = true, fundPlan = null, bonds = [], yutoriUntilAge = 0 } = p
   if (endAge < startAge) return []
   const rInvest = (returnRate || 0) / 100
   const rCash   = (cashRate || 0) / 100
   let cash   = cashAssets
   let invest = fundAssets
   let dc     = dcAssets
+  // 債券・一時払いの外貨建て保険など（買った年から利回りで増え、売る年に預金へ）。行ごとの残高
+  let bondBal = (bonds || []).map(() => 0)
   // すでに受取年齢を過ぎていれば、今年受け取る扱い
   const dcAge = Math.max(Number(dcReceiveAge) || startAge, startAge)
   let dcPaysLeft = 0
@@ -354,12 +358,13 @@ function runSim(p, events) {
     const ins = (insuranceValues[age] || 0) * insFactor
     // 家は「土地＋建物の価値 − ローン残高」を資産（純資産）として別に数える。生活費には使えないので「使えるお金」には入れない
     const homeEquity = homeEquityAt(home, t, sched)
+    const bond = bondBal.reduce((s, v) => s + v, 0)
     data.push({
       age,
       // 使えるお金の合計（預金はマイナスもありうる）。DCは受け取る年齢までは引き出せないので入れない
-      assets: Math.round(cash + invest + ins + (age >= dcAge ? dc : 0)),
+      assets: Math.round(cash + invest + ins + bond + (age >= dcAge ? dc : 0)),
       dcLocked: age < dcAge,
-      cash: Math.round(cash), invest: Math.round(invest), dc: Math.round(dc), ins: Math.round(ins),
+      cash: Math.round(cash), invest: Math.round(invest), dc: Math.round(dc), ins: Math.round(ins), bond: Math.round(bond),
       home: Math.round(homeEquity),
       short: Math.round(Math.min(0, cash)),                   // 崩せるものを崩しても足りない額（累計）
     })
@@ -371,7 +376,7 @@ function runSim(p, events) {
     const children      = events ? [events.child1, events.child2] : []
     // 収入は退職年齢ではなく、夫婦それぞれの働き方（年齢）で決まる
     const incomeMe      = workIncomeAt(myIncome, work.me, age, startAge, incomeGrowth)
-    const incomeWife    = workIncomeAt(wifeIncomeAt(wife, children, t), work.wife, wifeAge + t, wifeAge, incomeGrowth)
+    const incomeWife    = workIncomeAt(wifeIncomeAt(wife, children, t), work.wife, wifeAge + t, wifeAge, 0)  // 妻の段階の額はその年の総額なので昇給は掛けない
     const annualIncome  = incomeMe + incomeWife
     const fundInvest    = fundPlan
       ? planRows('invest', age).reduce((s, r) => s + (Number(r.amount) || 0) * 12, 0)
@@ -381,7 +386,9 @@ function runSim(p, events) {
     const extra         = retired ? 0 : extraSaving * 12  // 追加必要積立額の逆算用
     // 退職後は生活費（安心＋彩り）とときめき＋冒険を割合で調整。家賃は対象外
     const livingRate    = retired ? retireExpenseRate / 100 : 1
-    const annualExpense = ((monthlyExpense * livingRate + monthlyRent) * 12 + yutoriAnnual * livingRate) * infl
+    // ときめき＋冒険（旅行・ゆとり）は「何歳まで」を決めたらその年齢まで
+    const yutoriNow     = Number(yutoriUntilAge) > 0 && age > Number(yutoriUntilAge) ? 0 : yutoriAnnual
+    const annualExpense = ((monthlyExpense * livingRate + monthlyRent) * 12 + yutoriNow * livingRate) * infl
     // 妻の年金は妻の年齢で受給開始（あなたの退職前に始まる場合も含む）
     const wifePension   = wifeAge + t >= wifePensionStartAge ? wifePensionMonthly * 12 * infl : 0
     // あなたの年金は65歳の見込み額。繰下げは1か月0.7%増、繰上げは1か月0.4%減
@@ -495,10 +502,24 @@ function runSim(p, events) {
     }
 
     invest += Math.max(0, invest) * rInvest + fundInvest + extra
+    // 債券・一時払い保険：残高を利回りで増やし、買う年は預金から移し、売る年は預金へ戻す（年は西暦）
+    let bondBuy = 0, bondSell = 0
+    bondBal = bondBal.map((bal, j) => {
+      const r = bonds[j]
+      let v = bal * (1 + (Number(r.rate) || 0) / 100)
+      if (Number(r.year) === thisYear + t) { v += Number(r.amount) || 0; bondBuy += Number(r.amount) || 0 }
+      for (const x of r.sells || []) {
+        if (Number(x.year) !== thisYear + t || v <= 0) continue
+        const amt = x.full ? v : Math.min(Number(x.amount) || 0, v)
+        v -= amt
+        bondSell += amt
+      }
+      return v
+    })
     // 計画した取り崩し（投信 → 預金）。投信の残高まで
     const withdrawn = Math.min(fundWithdraw, Math.max(0, invest))
     invest -= withdrawn
-    cash   += Math.max(0, cash) * rCash + annualIncome + allowance + extraIncome - fundInvest - annualExpense + annualPension - eventCost - premium + lump + dcPay + withdrawn
+    cash   += Math.max(0, cash) * rCash + annualIncome + allowance + extraIncome - fundInvest - annualExpense + annualPension - eventCost - premium + lump + dcPay + withdrawn - bondBuy + bondSell
     let autoIns = 0
     let autoInvest = 0
     // 足りないときに崩す順番：預金 → 外貨保険（一部解約）→ 投信。DCは受け取るまで崩せない
@@ -510,6 +531,14 @@ function runSim(p, events) {
       cash += draw
       autoIns = draw
     }
+    let autoBond = 0
+    for (let j = 0; j < bondBal.length && cash < 0; j++) {
+      const draw = Math.min(bondBal[j], -cash)
+      if (draw <= 0) continue
+      bondBal[j] -= draw
+      cash += draw
+      autoBond += draw
+    }
     if (cash < 0 && invest > 0) {
       const draw = Math.min(invest, -cash)
       invest -= draw
@@ -517,7 +546,7 @@ function runSim(p, events) {
       autoInvest = draw
     }
     // 計画外の取り崩し（預金が足りずに自動で崩した額）。LPチェックで見直しを促す
-    Object.assign(data[data.length - 1], { autoIns: Math.round(autoIns), autoInvest: Math.round(autoInvest), fundInvest, withdrawn: Math.round(withdrawn) })
+    Object.assign(data[data.length - 1], { autoIns: Math.round(autoIns + autoBond), autoInvest: Math.round(autoInvest), fundInvest, withdrawn: Math.round(withdrawn) })
     // 年ごとの表の内訳（収入・支出・投資の移動・年末の残高）
     const R = Math.round
     const rentNet = monthlyRent * 12 * infl + (b.rentStop || 0)
@@ -525,12 +554,13 @@ function runSim(p, events) {
       incomeMe: R(incomeMe), incomeWife: R(incomeWife), pension: R(annualPension),
       allowance: R(b.childAllowance || 0), loanDeduct: R(b.loanDeduct || 0),
       otherIncome: R(lump + dcPay + extraIncome),
-      living: R(monthlyExpense * livingRate * 12 * infl), yutori: R(yutoriAnnual * livingRate * infl),
+      living: R(monthlyExpense * livingRate * 12 * infl), yutori: R(yutoriNow * livingRate * infl),
       housing: R(rentNet + (b.loan || 0)), homeKeep: R((b.homeKeep || 0) + (b.propertyTax || 0)), homeDown: R(b.homeDown || 0),
       childLiving: R(b.childLiving || 0), edu: R(b.edu || 0), car: R(b.car || 0), dog: R(b.dog || 0),
       ninkatsu: R(b.ninkatsu || 0), oneOff: R(b.oneOff || 0), premium: R(premium), prepay: R(b.prepay || 0),
-      fundInvest: R(fundInvest), withdrawn: R(withdrawn), autoDraw: R(autoIns + autoInvest),
-      endCash: R(cash), endInvest: R(invest), endIns: R((insuranceValues[age + 1] || 0) * insFactor),
+      fundInvest: R(fundInvest), withdrawn: R(withdrawn), autoDraw: R(autoIns + autoBond + autoInvest),
+      bondBuy: R(bondBuy), bondSell: R(bondSell),
+      endCash: R(cash), endInvest: R(invest), endBond: R(bondBal.reduce((a, v) => a + v, 0)), endIns: R((insuranceValues[age + 1] || 0) * insFactor),
       // 年末の時点で受け取り年齢前なら、DCは使えないお金
       endDcFree: age + 1 >= dcAge ? R(dc) : 0, endDcLock: age + 1 >= dcAge ? 0 : R(dc),
       endHome: R(homeEquityAt(home, t + 1, sched)),
@@ -539,7 +569,7 @@ function runSim(p, events) {
     flow.expense = flow.living + flow.yutori + flow.housing + flow.homeKeep + flow.homeDown + flow.childLiving + flow.edu
       + flow.car + flow.dog + flow.ninkatsu + flow.oneOff + flow.premium + flow.prepay
     flow.balance = flow.income - flow.expense
-    flow.endUsable = flow.endCash + flow.endInvest + flow.endIns + flow.endDcFree
+    flow.endUsable = flow.endCash + flow.endInvest + flow.endBond + flow.endIns + flow.endDcFree
     flow.endLocked = flow.endDcLock + flow.endHome
     data[data.length - 1].flow = flow
     data[data.length - 1].expense = Math.round(annualExpense)  // この年の生活費（合格ラインの判定用）
@@ -784,6 +814,7 @@ const SERIES = [
   { key: 'cash',   name: '預金',       color: '#2a78d6', usable: true },
   { key: 'invest', name: '投資（投信）', color: '#eb6834', usable: true },
   { key: 'ins',    name: '外貨保険',     color: '#eda100', usable: true },
+  { key: 'bond',   name: '債券・一時払い保険', color: '#8e5bd6', usable: true, optional: true },
   { key: 'dcFree', name: 'DC（年金で受取中）', color: '#1baf7a', usable: true, optional: true },
   { key: 'dcLock', name: 'DC（受け取るまで使えない）', color: '#1baf7a', usable: false },
   { key: 'home',   name: '家（純資産・使えない）', color: '#b8bec7', usable: false },
@@ -957,6 +988,57 @@ function Prepays({ rows, onChange, defaultAge, deductEndAge, endAge, origEndAge 
   )
 }
 
+// 債券・一時払いの外貨建て保険（年は西暦）。買う年に預金から移し、利回りで増え、売る年に預金へ
+const newBond = () => ({ id: `b${Date.now()}`, name: '', year: new Date().getFullYear() + 1, amount: 0, rate: 3, sells: [] })
+function Bonds({ rows, onChange }) {
+  const upd = (id, patch) => onChange(rows.map(r => (r.id === id ? { ...r, ...patch } : r)))
+  const updSell = (r, sid, patch) => upd(r.id, { sells: (r.sells || []).map(x => (x.id === sid ? { ...x, ...patch } : x)) })
+  return (
+    <div className="sim-event-body sim-work">
+      {rows.map(r => (
+        <div key={r.id} className="sim-ef sim-ins">
+          <div className="sim-ef-row sim-work-row">
+            <input className="sim-mini-input sim-oneoff-memo" value={r.name} placeholder="名前（例：米ドル建て一時払保険）" onChange={e => upd(r.id, { name: e.target.value })} />
+            <button type="button" className="sim-row-del" onClick={() => onChange(rows.filter(x => x.id !== r.id))} aria-label="この債券を消す">×</button>
+          </div>
+          <div className="sim-ef-row sim-work-row">
+            <NumInput className="sim-mini-input" value={r.year} onChange={v => upd(r.id, { year: v })} />
+            <span className="sim-ef-unit">年に</span>
+            <NumInput className="sim-mini-input sim-mini-input--wide" value={r.amount} onChange={v => upd(r.id, { amount: v })} />
+            <span className="sim-ef-unit">円を 年</span>
+            <NumInput className="sim-mini-input" value={r.rate} onChange={v => upd(r.id, { rate: v })} />
+            <span className="sim-ef-unit">% で運用</span>
+          </div>
+          {(r.sells || []).map(x => (
+            <div key={x.id} className="sim-ef-row sim-work-row">
+              <NumInput className="sim-mini-input" value={x.year} onChange={v => updSell(r, x.id, { year: v })} />
+              <span className="sim-ef-unit">年に</span>
+              {x.full
+                ? <span className="sim-ef-unit"><strong>全部</strong></span>
+                : <>
+                    <NumInput className="sim-mini-input sim-mini-input--wide" value={x.amount} onChange={v => updSell(r, x.id, { amount: v })} />
+                    <span className="sim-ef-unit">円</span>
+                  </>}
+              <select className="sim-mini-select" value={x.full ? 'full' : 'part'} onChange={e => updSell(r, x.id, { full: e.target.value === 'full' })}>
+                <option value="part">一部を預金へ</option>
+                <option value="full">全部を預金へ</option>
+              </select>
+              <button type="button" className="sim-row-del" onClick={() => upd(r.id, { sells: r.sells.filter(y => y.id !== x.id) })} aria-label="この行を消す">×</button>
+            </div>
+          ))}
+          <button type="button" className="sim-choice-btn"
+            onClick={() => upd(r.id, { sells: [...(r.sells || []), { id: `s${Date.now()}`, year: Number(r.year) + 10, amount: Number(r.amount) || 0, full: false }] })}>＋ 売る（預金へ）</button>
+        </div>
+      ))}
+      <button type="button" className="sim-choice-btn" onClick={() => onChange([...rows, newBond()])}>＋ 債券・一時払い保険を追加</button>
+      <p className="sim-ef-note">
+        買う年に預金から移し、毎年その利回りで増える前提で「使えるお金」に数えます（資産推移の紫）。為替・解約控除・税金は考えていません。
+        足りないときは外貨保険の次に崩します
+      </p>
+    </div>
+  )
+}
+
 // 臨時の収入・支出（年は西暦。金額はその年の金額のまま）
 const newOneOff = () => ({ id: `o${Date.now()}`, year: new Date().getFullYear() + 1, kind: 'expense', amount: 0, memo: '' })
 function OneOffs({ rows, onChange }) {
@@ -1061,6 +1143,8 @@ export default function SimTab() {
     dcReceiveAge:    60,    // DC（退職金）を受け取る年齢
     dcMode:          'lump', // DCの受け取り方：lump（一時金）| annuity（年金）
     dcYears:         10,    // 年金で受け取るときの年数
+    yutoriFixed:     0,     // ときめき＋冒険の年額を固定する（0なら年間タブの額）
+    yutoriUntilAge:  0,     // ときめき＋冒険を何歳まで入れるか（0ならずっと）
   })
 
   const [vals, setVals] = useState({
@@ -1086,7 +1170,7 @@ export default function SimTab() {
   const [insData,    setInsData]    = useState(null)
   const [loadMsg,    setLoadMsg]    = useState('')
 
-  // 妻の手取り年収：基本額＋末っ子が各年齢に達したら上乗せ
+  // 妻の手取り年収：末っ子が各年齢に達したら、その段階の額（総額）になる
   const [wife, setWife] = useState({
     base: 0,
     stages: [{ fromAge: 3, add: 0 }, { fromAge: 6, add: 0 }, { fromAge: 12, add: 0 }],
@@ -1096,6 +1180,7 @@ export default function SimTab() {
   const [ninkatsu, setNinkatsu] = useState({ enabled: false, yearsFromNow: 1, years: 1, annual: 1_500_000 })
   const [yenIns, setYenIns] = useState([])      // 円建ての保険 [{ id, name, annual, payEnd, receiveYear, receiveAmount, valueNow }]
   const [oneOffs, setOneOffs] = useState([])     // 臨時の収入・支出 [{ id, year(西暦), kind: income|expense, amount, memo }]
+  const [bonds, setBonds] = useState([])         // 債券・一時払い保険 [{ id, name, year, amount, rate, sells: [{ id, year, amount, full }] }]
   const [fundPlan, setFundPlan] = useState(null) // 投信の計画 [{ id, kind: invest|withdraw, fromAge, toAge, amount }]。null は資産タブの積立のまま
   const [dog,    setDog]    = useState({ enabled: false, size: 'small', yearsFromNow: 1, initialCost: 300_000, ...DOG_SIZES.small.defaults })
   const [car,    setCar]    = useState({ enabled: false, yearsFromNow: 3, price: 3_000_000, monthlyFee: 30_000, replaceEvery: 10, sellAge: 75 })
@@ -1121,35 +1206,76 @@ export default function SimTab() {
   const lastSavedJson = useRef(null)
 
   const { currentAge: _age, ...savedParams } = params
-  const settingsJson = JSON.stringify({ params: savedParams, wife, child1, child2, car, home, dog, whatIfs, work, insPayEnd, insReceive, ninkatsu, oneOffs, fundPlan, yenIns })
+  const settingsJson = JSON.stringify({ params: savedParams, wife, child1, child2, car, home, dog, whatIfs, work, insPayEnd, insReceive, ninkatsu, oneOffs, fundPlan, yenIns, bonds })
+
+  // 保存した設定（またはFPプラン・控え）を画面に入れる。入っていない項目は今のまま
+  const applySettings = (s) => {
+    if (s.params) {
+      // 退職金はDCに一本化、保険の受け取り年齢は保険ごとの年に変えたので捨てる
+      const { retirementBonus: _old, insuranceAge: _oldIns, ...rest } = s.params
+      setParams(p => ({ ...p, ...rest }))
+    }
+    if (s.child1) setChild1(c => ({ ...c, ...s.child1, livingStages: childLivingStages(s.child1) }))
+    if (s.child2) setChild2(c => ({ ...c, ...s.child2, livingStages: childLivingStages(s.child2) }))
+    if (s.car)    setCar(c => ({ ...c, ...s.car }))
+    if (s.dog)    setDog(d => ({ ...d, ...s.dog }))
+    if (s.home)   setHome(h => ({ ...h, ...s.home }))
+    if (s.wife)   setWife(w => ({ ...w, ...s.wife }))
+    if (Array.isArray(s.whatIfs)) setWhatIfs(s.whatIfs.filter(w => whatIfField(w.key)))
+    if (s.work) setWork(w => ({ me: { ...w.me, ...s.work.me }, wife: { ...w.wife, ...s.work.wife } }))
+    if (s.insPayEnd) setInsPayEnd(s.insPayEnd)
+    if (s.insReceive) setInsReceive(s.insReceive)
+    if (s.ninkatsu) setNinkatsu(n => ({ ...n, ...s.ninkatsu }))
+    if (Array.isArray(s.oneOffs)) setOneOffs(s.oneOffs)
+    if (Array.isArray(s.yenIns)) setYenIns(s.yenIns)
+    if (Array.isArray(s.bonds)) setBonds(s.bonds)
+    if (Array.isArray(s.fundPlan)) setFundPlan(s.fundPlan)
+  }
+
+  // FPプランの前提を入れる。今の設定を控えとしてスプシに保存してから上書きする
+  const [fpMsg, setFpMsg] = useState('')
+  const applyFpPlan = async () => {
+    if (!window.confirm(`${FP_PLAN_LABEL}の前提で、ライフプランの設定を上書きします。\n今の設定は「${BACKUP_TYPE}」として保存し、あとで戻せます。よろしいですか？`)) return
+    try {
+      setFpMsg('今の設定を控えに保存中…')
+      await gasApi.savePJData(BACKUP_TYPE, JSON.parse(settingsJson))
+    } catch {
+      setFpMsg('控えの保存に失敗したので、上書きしませんでした')
+      return
+    }
+    applySettings({
+      ...FP_PLAN,
+      params: { ...params, ...FP_PLAN.params },
+      home: { ...home, ...FP_PLAN.home },
+      insPayEnd: { ...insPayEnd, ...FP_PLAN.insPayEnd },
+      insReceive: { ...insReceive, ...FP_PLAN.insReceive },
+    })
+    setFpMsg(`${FP_PLAN_LABEL}の前提を入れました（今の設定は控えに保存済み）`)
+  }
+  const restoreBackup = async () => {
+    if (!window.confirm('FPプランを入れる前の設定（控え）に戻します。今の設定は上書きされます。よろしいですか？')) return
+    try {
+      const r = await gasApi.getPJData(BACKUP_TYPE)
+      if (!r.data) { setFpMsg('控えがありません'); return }
+      // FPプランで足した項目は、控えに無ければ元（未設定）に戻す
+      applySettings({
+        ...r.data,
+        bonds: r.data.bonds ?? [],
+        params: { yutoriFixed: 0, yutoriUntilAge: 0, ...r.data.params },
+        home: { useHomest: true, gift: 0, miscCost: null, prepays: [], ...r.data.home },
+      })
+      setFpMsg('控えの設定に戻しました')
+    } catch {
+      setFpMsg('控えの読み込みに失敗しました')
+    }
+  }
 
   useEffect(() => {
     if (!isGasReady()) return
     setSettingsStatus('loading')
     gasApi.getPJData(SETTINGS_TYPE)
       .then(r => {
-        const s = r.data
-        if (s) {
-          if (s.params) {
-            // 退職金はDCに一本化、保険の受け取り年齢は保険ごとの年に変えたので捨てる
-            const { retirementBonus: _old, insuranceAge: _oldIns, ...rest } = s.params
-            setParams(p => ({ ...p, ...rest }))
-          }
-          if (s.child1) setChild1(c => ({ ...c, ...s.child1, livingStages: childLivingStages(s.child1) }))
-          if (s.child2) setChild2(c => ({ ...c, ...s.child2, livingStages: childLivingStages(s.child2) }))
-          if (s.car)    setCar(c => ({ ...c, ...s.car }))
-          if (s.dog)    setDog(d => ({ ...d, ...s.dog }))
-          if (s.home)   setHome(h => ({ ...h, ...s.home }))
-          if (s.wife)   setWife(w => ({ ...w, ...s.wife }))
-          if (Array.isArray(s.whatIfs)) setWhatIfs(s.whatIfs.filter(w => whatIfField(w.key)))
-          if (s.work) setWork(w => ({ me: { ...w.me, ...s.work.me }, wife: { ...w.wife, ...s.work.wife } }))
-          if (s.insPayEnd) setInsPayEnd(s.insPayEnd)
-          if (s.insReceive) setInsReceive(s.insReceive)
-          if (s.ninkatsu) setNinkatsu(n => ({ ...n, ...s.ninkatsu }))
-          if (Array.isArray(s.oneOffs)) setOneOffs(s.oneOffs)
-          if (Array.isArray(s.yenIns)) setYenIns(s.yenIns)
-          if (Array.isArray(s.fundPlan)) setFundPlan(s.fundPlan)
-        }
+        if (r.data) applySettings(r.data)
         setSettingsStatus('idle')
         setSettingsLoaded(true)
       })
@@ -1377,7 +1503,7 @@ export default function SimTab() {
     const wifeR = projectPension({
       past: Number(params.pensionPastWife) || (Number(params.wifePensionMonthly) || 0) * 12, months: params.pensionMonthsWife,
       ageNow: Number(params.wifeAge), startAge: Number(params.wifePensionStartAge), growth,
-      incomeAt: (age, t) => workIncomeAt(wifeIncomeAt(wife, [child1, child2], t), work.wife, age, Number(params.wifeAge), growth),
+      incomeAt: (age, t) => workIncomeAt(wifeIncomeAt(wife, [child1, child2], t), work.wife, age, Number(params.wifeAge), 0),
     })
     return { me, wife: wifeR }
   }, [params, vals.myIncome, vals.pensionMonthly, wife, work, child1, child2])
@@ -1387,6 +1513,9 @@ export default function SimTab() {
   const pensionWifeMonthly = pensionIsAuto
     ? Math.round(pensionAuto.wife.total * pensionAdjAt(Number(params.wifePensionStartAge)) / 12)
     : params.wifePensionMonthly
+
+  // ときめき＋冒険：固定額を入れていればそれ、なければ年間タブの額
+  const yutoriEff = Number(params.yutoriFixed) > 0 ? Number(params.yutoriFixed) : vals.yutoriAnnual
 
   // ─── シミュレーション ────────────────────────────
   const simParams = useMemo(() => ({
@@ -1409,7 +1538,8 @@ export default function SimTab() {
     monthlyFundInvest: vals.monthlyFundInvest,
     monthlyDCInvest: vals.monthlyDCInvest,
     monthlyExpense:  vals.monthlyExpense,
-    yutoriAnnual:    vals.yutoriAnnual,
+    yutoriAnnual:    yutoriEff,
+    yutoriUntilAge:  params.yutoriUntilAge,
     wifeAge:             params.wifeAge,
     wifePensionMonthly:  pensionWifeMonthly,
     wifePensionStartAge: params.wifePensionStartAge,
@@ -1422,7 +1552,8 @@ export default function SimTab() {
     insuranceValues: allInsValues,
     childAllowance:  params.childAllowance,
     fundPlan,
-  }), [params, vals, wife, work, insPolicies, allInsValues, yenPlan, fundPlan, pensionMeMonthly, pensionWifeMonthly])
+    bonds,
+  }), [params, vals, wife, work, insPolicies, allInsValues, yenPlan, fundPlan, bonds, yutoriEff, pensionMeMonthly, pensionWifeMonthly])
 
   // ライフイベント（オンにしたものだけ）込みの1本で計算する
   // マイホームの土地・建物・頭金は homest の予算（お金ちゃんの「家」タブと同じ画面）から受け取る
@@ -1432,7 +1563,7 @@ export default function SimTab() {
     window.addEventListener('message', onMsg)
     return () => window.removeEventListener('message', onMsg)
   }, [])
-  const homestLinked = Boolean(homestPlan?.total > 0)
+  const homestLinked = home.useHomest !== false && Boolean(homestPlan?.total > 0)
   const homeEff = useMemo(() => (homestLinked
     ? { ...home, landPrice: homestPlan.landPrice * 10_000, buildingPrice: homestPlan.buildingPrice * 10_000, downPayment: homestPlan.downPayment * 10_000,
         miscCost: homestPlan.miscCost != null ? homestPlan.miscCost * 10_000 : null,
@@ -1452,7 +1583,7 @@ export default function SimTab() {
   // 積み上げは0未満を描かない（預金がマイナスの年は合計の線が積み上げより下に来る）
   const chartData = useMemo(() =>
     sim.map(d => ({
-      age: d.age, cash: Math.max(0, d.cash), invest: Math.max(0, d.invest), ins: Math.max(0, d.ins || 0),
+      age: d.age, cash: Math.max(0, d.cash), invest: Math.max(0, d.invest), ins: Math.max(0, d.ins || 0), bond: Math.max(0, d.bond || 0),
       dcFree: d.dcLocked ? 0 : Math.max(0, d.dc), dcLock: d.dcLocked ? Math.max(0, d.dc) : 0,
       home: Math.max(0, d.home || 0), short: Math.min(0, d.short || 0),
       total: Math.max(0, d.assets), raw: d,
@@ -1464,7 +1595,7 @@ export default function SimTab() {
   const homeAtEnd        = sim.length ? sim[sim.length - 1].home : 0
   const zeroAge          = findZeroAge(sim)
   // 月の生活費＝安心＋彩り＋家賃＋ときめき＋冒険の月割り
-  const monthlyLiving    = monthlyExpense + params.monthlyRent + vals.yutoriAnnual / 12
+  const monthlyLiving    = monthlyExpense + params.monthlyRent + yutoriEff / 12
   const wifeIncomeNow    = wifeIncomeAt(wife, [child1, child2], 0)
   // 家計の収支（積立は使ったお金ではないので引かない）と、預金の増減（投信積立の分だけ預金から投資へ移る）
   const householdNow     = vals.myIncome + wifeIncomeNow - monthlyLiving * 12
@@ -1483,7 +1614,7 @@ export default function SimTab() {
   const retireRent       = homeOn && homeEff.stopRent ? 0 : params.monthlyRent
   const retireHomeCost   = homeOn ? Number(homeEff.monthlyCost) : 0
   const retireLoan       = homeOn && homeLoanEndAge > retireAge ? homeLoanMonthly : 0
-  const retireLivingBase = (monthlyExpense + vals.yutoriAnnual / 12) * params.retireExpenseRate / 100
+  const retireLivingBase = (monthlyExpense + (Number(params.yutoriUntilAge) > 0 && retireAge > Number(params.yutoriUntilAge) ? 0 : yutoriEff) / 12) * params.retireExpenseRate / 100
   const retireHousing    = retireRent + retireHomeCost + retireLoan
   const retireLiving     = retireLivingBase + retireHousing
   const monthlyShortfall = Math.max(0, retireLiving - totalPension)
@@ -1575,6 +1706,13 @@ export default function SimTab() {
               {loadStatus === 'loading' ? '取得中…' : '🔄 データ再取得'}
             </button>
             {loadMsg && <span className={`load-msg load-msg--${loadStatus}`}>{loadMsg}</span>}
+          </div>
+        )}
+        {isGasReady() && settingsLoaded && (
+          <div className="sim-load-bar">
+            <button type="button" className="sim-choice-btn" onClick={applyFpPlan}>📄 FPプランの前提を入れる</button>
+            <button type="button" className="sim-choice-btn" onClick={restoreBackup}>↩ 入れる前に戻す</button>
+            {fpMsg && <span className="load-msg">{fpMsg}</span>}
           </div>
         )}
       </div>
@@ -1739,13 +1877,13 @@ export default function SimTab() {
         summary={`あなた${man(vals.myIncome)}・妻${man(wifeIncomeNow)}／定年${retireAge}歳／${work.me.reducedFrom}歳から${work.me.reducedRate}%`}>
         <div className="sim-fields">
           <Field label="あなたの手取り年収" unit="円 / 年" note={incomeNote} fetched wide value={vals.myIncome} onChange={setV('myIncome')} />
-          <Field label="収入の伸び率" unit="% / 年" note="昇給。夫婦の手取りに、昇給が止まる年齢まで" value={params.incomeGrowth} onChange={setP('incomeGrowth')} />
+          <Field label="収入の伸び率" unit="% / 年" note="昇給。あなたの手取りに、昇給が止まる年齢まで（妻は段階の額のまま）" value={params.incomeGrowth} onChange={setP('incomeGrowth')} />
           <Field label="定年（退職予定年齢）" unit="歳" note="積立・DC掛金が止まり、生活費が退職後の割合になる" value={params.retireAge} onChange={setP('retireAge')} />
         </div>
-        <div className="sim-subhead">妻の手取り年収 <span className="sim-section-note">末っ子の成長に合わせて上乗せ（子どもがいない・生まれる前は全額）</span></div>
+        <div className="sim-subhead">妻の手取り年収 <span className="sim-section-note">末っ子の年齢ごとの、その年の手取りの総額（段階の額は足し上げない）</span></div>
         <div className="sim-events">
           <div className="sim-event-body">
-            <EventNumField label="基本" unit="円 / 年" wide
+            <EventNumField label="基本（段階の前・子どもがいない場合）" unit="円 / 年" wide
               value={wife.base} onChange={v => setWife(w => ({ ...w, base: v }))} />
             {wife.stages.map((st, i) => (
               <div key={i} className="sim-ef">
@@ -1754,15 +1892,15 @@ export default function SimTab() {
                   <span className="sim-ef-unit">末っ子が</span>
                   <NumInput className="sim-mini-input" value={st.fromAge}
                     onChange={v => setWife(w => ({ ...w, stages: w.stages.map((x, j) => j === i ? { ...x, fromAge: v } : x) }))} />
-                  <span className="sim-ef-unit">歳から ＋</span>
+                  <span className="sim-ef-unit">歳から 年</span>
                   <NumInput className="sim-mini-input sim-mini-input--wide" value={st.add}
                     onChange={v => setWife(w => ({ ...w, stages: w.stages.map((x, j) => j === i ? { ...x, add: v } : x) }))} />
-                  <span className="sim-ef-unit">円 / 年</span>
+                  <span className="sim-ef-unit">円（総額）</span>
                 </div>
               </div>
             ))}
             <p className="sim-ef-note">
-              今年の妻の手取り {fmt(wifeIncomeNow)}（ライフイベントの子どもの年齢で計算。子どもをオフにすると全額）
+              今年の妻の手取り {fmt(wifeIncomeNow)}（ライフイベントの子どもの年齢で計算。子どもをオフにすると基本の額）
             </p>
           </div>
         </div>
@@ -1773,7 +1911,7 @@ export default function SimTab() {
             incomeAt={age => workIncomeAt(vals.myIncome, work.me, age, params.currentAge, params.incomeGrowth)} />
           <WorkFields title="妻" w={work.wife} ageNow={params.wifeAge}
             onChange={patch => setWork(x => ({ ...x, wife: { ...x.wife, ...patch } }))}
-            incomeAt={age => workIncomeAt(wifeIncomeAt(wife, [child1, child2], age - params.wifeAge), work.wife, age, params.wifeAge, params.incomeGrowth)} />
+            incomeAt={age => workIncomeAt(wifeIncomeAt(wife, [child1, child2], age - params.wifeAge), work.wife, age, params.wifeAge, 0)} />
           <p className="sim-ef-note">
             金額は手取りの年額。65歳以降の年収は物価では増やしません。働きながら年金を受け取っても減らさない前提です（在職老齢年金は考えない）。
           </p>
@@ -1785,6 +1923,8 @@ export default function SimTab() {
         <div className="sim-fields">
           <Field label="生活費（安心＋彩り）" unit="円 / 月" note={expenseNote} fetched wide value={vals.monthlyExpense} onChange={setV('monthlyExpense')} />
           <Field label="ときめき＋冒険" unit="円 / 年" note={yutoriNote} fetched wide value={vals.yutoriAnnual} onChange={setV('yutoriAnnual')} />
+          <Field label="ときめき＋冒険を固定" unit="円 / 年" note="旅行・ゆとり費など。0なら上の年間タブの額" wide value={params.yutoriFixed || 0} onChange={setP('yutoriFixed')} />
+          <Field label="ときめき＋冒険は何歳まで" unit="歳" note="0ならずっと" value={params.yutoriUntilAge || 0} onChange={setP('yutoriUntilAge')} />
           <Field label="家賃" unit="円 / 月" note="マイホーム購入後は不要（ライフイベント）" wide value={params.monthlyRent} onChange={setP('monthlyRent')} />
           <Field label="退職後の生活費" unit="%" note="現役時に対する割合。家賃は対象外" value={params.retireExpenseRate} onChange={setP('retireExpenseRate')} />
         </div>
@@ -1855,6 +1995,10 @@ export default function SimTab() {
         <div className="sim-subhead">円建ての保険 <span className="sim-section-note">手入力。保険ごとに保険料・受け取る年と額</span></div>
         <div className="sim-events">
           <YenInsurance rows={yenIns} onChange={setYenIns} />
+        </div>
+        <div className="sim-subhead">債券・一時払い保険 <span className="sim-section-note">手入力。買う年・額・利回り・売る年</span></div>
+        <div className="sim-events">
+          <Bonds rows={bonds} onChange={setBonds} />
         </div>
       </Section>
 
@@ -2024,6 +2168,11 @@ export default function SimTab() {
                 <EventNumField label="購入まで" unit="年後"
                   value={home.yearsFromNow} onChange={v => setHome(p => ({ ...p, yearsFromNow: v }))} />
                 <iframe hidden title="homest 予算" src={HOMEST_EMBED_URL} />
+                <label className="sim-ef sim-ef--check">
+                  <input type="checkbox" checked={home.useHomest !== false}
+                    onChange={e => setHome(p => ({ ...p, useHomest: e.target.checked }))} />
+                  <span className="sim-ef-label">土地・建物・頭金は「家」タブ（homest）の予算を使う（外すと下に手入力）</span>
+                </label>
                 {homestLinked ? (
                   <p className="sim-ef-note">
                     🏡 土地 {fmt(homeEff.landPrice)} ／ 建物 {fmt(homeEff.buildingPrice)} ／ 頭金 {fmt(homeEff.downPayment)}
@@ -2038,6 +2187,10 @@ export default function SimTab() {
                       value={home.buildingPrice} onChange={v => setHome(p => ({ ...p, buildingPrice: v }))} />
                     <EventNumField label="頭金" unit="円" wide
                       value={home.downPayment} onChange={v => setHome(p => ({ ...p, downPayment: v }))} />
+                    <EventNumField label="うち贈与（購入の年の収入）" unit="円" wide
+                      value={home.gift || 0} onChange={v => setHome(p => ({ ...p, gift: v }))} />
+                    <EventNumField label="諸経費（金額）" unit="円（0なら下の%で計算）" wide
+                      value={home.miscCost ?? 0} onChange={v => setHome(p => ({ ...p, miscCost: Number(v) > 0 ? v : null }))} />
                   </>
                 )}
                 {homeEff.miscCost != null
