@@ -1247,6 +1247,7 @@ export default function SimTab() {
       ...FP_PLAN,
       params: { ...params, ...FP_PLAN.params },
       home: { ...home, ...FP_PLAN.home },
+      insPayEnd: { ...insPayEnd, ...FP_PLAN.insPayEnd },
       insReceive: { ...insReceive, ...FP_PLAN.insReceive },
     })
     setFpMsg(`${FP_PLAN_LABEL}の前提を入れました（今の設定は控えに保存済み）`)
