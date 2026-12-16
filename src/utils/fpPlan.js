@@ -2,8 +2,8 @@
 // LPタブの「FPプランの前提を入れる」で、今の設定に上書きする（上書き前の設定は控えとして保存する）。
 // 入れるのは FP の資料に書いてある前提だけ。収入・生活費・資産の残高は資産タブ／年間タブの実データのまま。
 //
-// 物件はFPのツールと同じく、ご両親からの住宅資金1,000万円を除いた約6,380万円で入れる
-//   （土地2,600万＋建物3,600万＋諸費用180万。頭金880万のうち440万は暦年贈与）→ 借入5,500万円
+// 物件の金額は homest（「家」タブ）の予算を使う。homest が読めないときだけ、FPのツールと同じく
+//   ご両親からの住宅資金1,000万円を除いた約6,380万円（土地2,600万＋建物3,600万＋諸費用180万。頭金880万のうち440万は暦年贈与）→ 借入5,500万円
 export const FP_PLAN_LABEL = 'FPのご提案（2026年12月）'
 export const BACKUP_TYPE = 'LP設定（FP取込前の控え）'
 
@@ -28,8 +28,10 @@ export const FP_PLAN = {
   car: { enabled: true, yearsFromNow: 1, price: 3_000_000, monthlyFee: 21_000, replaceEvery: 15, sellAge: 71 },
   // 47歳でお迎え40万、47〜60歳まで年30万
   dog: { enabled: true, yearsFromNow: 5, initialCost: 400_000, annualCost: 300_000, years: 14 },
+  // 土地・建物・頭金・贈与・諸経費は homest（「家」タブ）の予算を優先する。下の金額は homest が読めないときの控え（FPの数字）
+  // FPから入れるのはローンの条件・繰上げ返済・控除
   home: {
-    enabled: true, useHomest: false, yearsFromNow: 1,
+    enabled: true, useHomest: true, yearsFromNow: 1,
     landPrice: 26_000_000, buildingPrice: 36_000_000, miscCost: 1_800_000,
     downPayment: 8_800_000, gift: 4_400_000,
     loanYears: 35, loanRate: 1.7, stopRent: true,
