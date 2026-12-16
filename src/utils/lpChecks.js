@@ -175,7 +175,7 @@ export const WHATIF_FIELDS = [
   { key: 'returnRate',        label: '投資の想定利回り',     unit: '%/年', target: 'p' },
   { key: 'inflationRate',     label: '物価上昇率',           unit: '%/年', target: 'p' },
   { key: 'incomeGrowth',      label: '収入の伸び率',         unit: '%/年', target: 'p' },
-  { key: 'myIncome',          label: 'あなたの手取り年収',   unit: '円/年', target: 'p' },
+  { key: 'myIncome',          label: 'あなたの年収（手取り／額面は設定どおり）',   unit: '円/年', target: 'p' },
   { key: 'monthlyExpense',    label: '生活費（安心＋彩り）', unit: '円/月', target: 'p' },
   { key: 'yutoriAnnual',      label: 'ときめき＋冒険',       unit: '円/年', target: 'p' },
   { key: 'monthlyRent',       label: '家賃',                 unit: '円/月', target: 'p' },

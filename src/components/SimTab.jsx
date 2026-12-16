@@ -7,6 +7,7 @@ import { gasApi, isGasReady } from '../utils/gasApi'
 import { surrenderAtYears, BIRTH_YEAR, defaultPayEndYear } from '../utils/insuranceUtils'
 import { HOMEST_EMBED_URL, fromHomest } from '../utils/homest'
 import { FP_PLAN, FP_PLAN_LABEL, BACKUP_TYPE } from '../utils/fpPlan'
+import { netOf, grossOf } from '../utils/takeHome'
 import { BUCKET_CONFIG } from '../config/budget'
 import AIChat from './AIChat'
 import LPCheck from './LPCheck'
@@ -283,14 +284,15 @@ function workIncomeAt(baseNow, w, age, ageNow, incomeGrowth) {
 const KISO_FULL     = 831_696                       // 基礎年金の満額（年額の目安：月69,308円）
 const NET_TO_GROSS  = 0.77                          // 手取り ≒ 額面 × 0.77
 const GROSS_CAP     = 650_000 * 12 + 1_500_000 * 2  // 年金に反映される額面の上限（年）
-function projectPension({ past, months, ageNow, startAge, incomeAt, growth }) {
+function projectPension({ past, months, ageNow, startAge, incomeAt, growth, isGross = false }) {
   let kisoMonths = Number(months) > 0 ? Number(months) : Math.max(0, Math.min(480, (ageNow - 20) * 12))
   const g = 1 + (growth || 0) / 100
   let kosei = 0, kiso = 0
   for (let age = ageNow; age < startAge; age++) {
     const t = age - ageNow
-    const net = incomeAt(age, t)
-    if (net > 0) kosei += Math.min(net / NET_TO_GROSS / g ** t, GROSS_CAP) * 0.005481
+    const inc = incomeAt(age, t)
+    // 額面で入れているならそのまま、手取りなら ÷0.77 で額面にする
+    if (inc > 0) kosei += Math.min((isGross ? inc : inc / NET_TO_GROSS) / g ** t, GROSS_CAP) * 0.005481
     // 60歳までは働いていなくても国民年金（妻は第3号）で基礎年金が増える
     if (age < 60 && kisoMonths < 480) {
       const m = Math.min(12, 480 - kisoMonths)
@@ -315,7 +317,7 @@ const pensionAdjAt = (startAge) => (startAge >= 65 ? 1 + 0.007 * 12 * (startAge 
 const MODEL_ASSUMPTIONS = [
   '退職金はDC（企業型確定拠出年金）だけ。DCは受取年齢まで取り崩せず、「使えるお金」にも受取年齢まで入れない。掛金は定年まで。一時金なら受取年齢で全額を預金へ、年金なら指定の年数で分けて受け取る（税金は考慮していない）',
   '外貨保険は保険ごとに、払込をやめる年まで年払いの保険料を払い、返戻金はその年の解約返戻金表（保険simu）の金額で確定。受け取る年まで増やさずに一括で受け取る（今の為替レートで円換算。税金は考慮していない）。受け取るまでも、その年に解約したらもらえる額を資産に数える',
-  '収入は手取りベース。税・社会保険料の変化（退職後の住民税・国保など）は個別に計算していない',
+  '収入は手取りで計算する。額面で入れたときは、人ごとに社会保険料15%・給与所得控除・所得税・住民税の目安を引いて手取りにする（扶養控除・住宅ローン控除以外の控除は考えない）。退職後の住民税・国保などは個別に計算していない',
   '公的年金は物価上昇率でそのまま増える（マクロ経済スライドによる目減りは考慮していない）',
   '投資は投信・DCとも同じ想定利回りで毎年一定に増える（暴落・順序リスクなし）',
   '投信は「投信の計画」の積立（月額・年齢の範囲）と取り崩し（年額）どおりに動かす。計画が無ければ資産タブの積立額を退職まで続ける',
@@ -342,7 +344,9 @@ function runSim(p, events) {
           insuranceLumps = [], retireExpenseRate = 100,
           fundAssets = 0, dcAssets = 0, dcReceiveAge = 60, dcMode = 'lump', dcYears = 10,
           work = DEFAULT_WORK, insurancePremiums = [], insuranceValues = {},
-          childAllowance = true, fundPlan = null, bonds = [], yutoriUntilAge = 0 } = p
+          childAllowance = true, fundPlan = null, bonds = [], yutoriUntilAge = 0, incomeBasis = 'net' } = p
+  // 収入を額面で入れているときは、人ごとに手取りに直してから使う
+  const toNet = incomeBasis === 'gross' ? netOf : (v) => v
   if (endAge < startAge) return []
   const rInvest = (returnRate || 0) / 100
   const rCash   = (cashRate || 0) / 100
@@ -387,8 +391,8 @@ function runSim(p, events) {
 
     const children      = events ? [events.child1, events.child2] : []
     // 収入は退職年齢ではなく、夫婦それぞれの働き方（年齢）で決まる
-    const incomeMe      = workIncomeAt(myIncome, work.me, age, startAge, incomeGrowth)
-    const incomeWife    = workIncomeAt(wifeIncomeAt(wife, children, t), work.wife, wifeAge + t, wifeAge, 0)  // 妻の段階の額はその年の総額なので昇給は掛けない
+    const incomeMe      = toNet(workIncomeAt(myIncome, work.me, age, startAge, incomeGrowth))
+    const incomeWife    = toNet(workIncomeAt(wifeIncomeAt(wife, children, t), work.wife, wifeAge + t, wifeAge, 0))  // 妻の段階の額はその年の総額なので昇給は掛けない
     const annualIncome  = incomeMe + incomeWife
     const fundInvest    = fundPlan
       ? planRows('invest', age).reduce((s, r) => s + (Number(r.amount) || 0) * 12, 0)
@@ -740,7 +744,7 @@ function EventNumField({ label, unit, value, onChange, wide }) {
 }
 
 // 60歳以降の働き方（1人分）
-function WorkFields({ title, w, ageNow, onChange, incomeAt }) {
+function WorkFields({ title, w, ageNow, onChange, incomeAt, L = '手取り' }) {
   const row = (children, key) => <div key={key} className="sim-ef-row sim-work-row">{children}</div>
   const num = (key, wide) => (
     <NumInput className={`sim-mini-input ${wide ? 'sim-mini-input--wide' : 'sim-mini-input--age'}`} value={w[key]}
@@ -760,7 +764,7 @@ function WorkFields({ title, w, ageNow, onChange, incomeAt }) {
           return row(r.target != null ? <>
             <span className="sim-ef-unit">昇給</span>
             <NumInput className="sim-mini-input sim-mini-input--age" value={r.years} onChange={v => upd({ years: v })} />
-            <span className="sim-ef-unit">年後（{ageNow + Number(r.years || 0)}歳）に 手取り年</span>
+            <span className="sim-ef-unit">年後（{ageNow + Number(r.years || 0)}歳）に {L}年</span>
             <NumInput className="sim-mini-input sim-mini-input--wide" value={r.target} onChange={v => upd({ target: v })} />
             <span className="sim-ef-unit">円になる</span>
             <button type="button" className="sim-row-del" aria-label="この昇給を消す"
@@ -768,7 +772,7 @@ function WorkFields({ title, w, ageNow, onChange, incomeAt }) {
           </> : <>
             <span className="sim-ef-unit">昇給</span>
             <NumInput className="sim-mini-input sim-mini-input--age" value={r.fromAge} onChange={v => upd({ fromAge: v })} />
-            <span className="sim-ef-unit">歳から 手取り年 ＋</span>
+            <span className="sim-ef-unit">歳から {L}年 ＋</span>
             <NumInput className="sim-mini-input sim-mini-input--wide" value={r.amount} onChange={v => upd({ amount: v })} />
             <span className="sim-ef-unit">円</span>
             <button type="button" className="sim-row-del" aria-label="この昇給を消す"
@@ -784,10 +788,10 @@ function WorkFields({ title, w, ageNow, onChange, incomeAt }) {
         {row(<>{num('reducedFrom')}<span className="sim-ef-unit">歳から給料を</span>{num('reducedRate')}<span className="sim-ef-unit">%に</span></>)}
       </div>
       <div className="sim-ef">
-        {row(<>{num('lateFrom')}<span className="sim-ef-unit">〜</span>{num('lateUntil')}<span className="sim-ef-unit">歳は 手取り年</span>{num('lateIncome', true)}<span className="sim-ef-unit">円（0なら働かない）</span></>)}
+        {row(<>{num('lateFrom')}<span className="sim-ef-unit">〜</span>{num('lateUntil')}<span className="sim-ef-unit">歳は {L}年</span>{num('lateIncome', true)}<span className="sim-ef-unit">円（0なら働かない）</span></>)}
       </div>
       <p className="sim-ef-note">
-        手取り年収：{checkpoints.map(a => `${a}歳 ${fmt(incomeAt(a))}`).join(' → ')}
+        {L}年収：{checkpoints.map(a => `${a}歳 ${fmt(incomeAt(a))}`).join(' → ')}
       </p>
     </div>
   )
@@ -1166,6 +1170,8 @@ export default function SimTab() {
     dcMode:          'lump', // DCの受け取り方：lump（一時金）| annuity（年金）
     dcYears:         10,    // 年金で受け取るときの年数
     yutoriFixed:     0,     // ときめき＋冒険の年額を固定する（0なら年間タブの額）
+    incomeBasis:     'net', // 収入の入れ方：net（手取り）| gross（額面）
+    myGross:         0,     // あなたの額面年収（額面で入れるとき）
     yutoriUntilAge:  0,     // ときめき＋冒険を何歳まで入れるか（0ならずっと）
   })
 
@@ -1518,21 +1524,29 @@ export default function SimTab() {
   // 合計は LPチェック・AI相談・資産の要約で使う
   useEffect(() => { setVals(v => (v.insuranceReturn === insuranceReturnTotal ? v : { ...v, insuranceReturn: insuranceReturnTotal })) }, [insuranceReturnTotal])
 
+  // 収入の入れ方。額面なら あなたの年収は「額面年収」の欄、手取りなら年間タブの給与＋ボーナス
+  const isGross    = params.incomeBasis === 'gross'
+  const myIncomeIn = isGross ? Number(params.myGross) || 0 : vals.myIncome
+  const toNetNow   = (v) => (isGross ? netOf(v) : v)
+  const L          = isGross ? '額面' : '手取り'
+
   // ─── 年金（自動計算なら、これからの働き方から計算した額を使う） ───────
   const pensionAuto = useMemo(() => {
     const growth = params.incomeGrowth
     const me = projectPension({
       past: Number(params.pensionPastMe) || vals.pensionMonthly * 12, months: params.pensionMonthsMe,
       ageNow: params.currentAge, startAge: params.pensionStartAge, growth,
-      incomeAt: (age) => workIncomeAt(vals.myIncome, work.me, age, params.currentAge, growth),
+      isGross,
+      incomeAt: (age) => workIncomeAt(myIncomeIn, work.me, age, params.currentAge, growth),
     })
     const wifeR = projectPension({
       past: Number(params.pensionPastWife) || (Number(params.wifePensionMonthly) || 0) * 12, months: params.pensionMonthsWife,
       ageNow: Number(params.wifeAge), startAge: Number(params.wifePensionStartAge), growth,
+      isGross,
       incomeAt: (age, t) => workIncomeAt(wifeIncomeAt(wife, [child1, child2], t), work.wife, age, Number(params.wifeAge), 0),
     })
     return { me, wife: wifeR }
-  }, [params, vals.myIncome, vals.pensionMonthly, wife, work, child1, child2])
+  }, [params, vals.pensionMonthly, wife, work, child1, child2, myIncomeIn, isGross])
   const pensionIsAuto   = params.pensionMode === 'auto'
   // あなたは65歳の額（runSim で受給開始の年齢に合わせて増減）、妻は受給開始の年齢の増減を済ませた額
   const pensionMeMonthly   = pensionIsAuto ? Math.round(pensionAuto.me.total / 12) : vals.pensionMonthly
@@ -1559,7 +1573,8 @@ export default function SimTab() {
     dcMode:          params.dcMode,
     dcYears:         params.dcYears,
     incomeGrowth:    params.incomeGrowth,
-    myIncome:        vals.myIncome,
+    myIncome:        myIncomeIn,
+    incomeBasis:     params.incomeBasis,
     wife,
     monthlyFundInvest: vals.monthlyFundInvest,
     monthlyDCInvest: vals.monthlyDCInvest,
@@ -1579,7 +1594,7 @@ export default function SimTab() {
     childAllowance:  params.childAllowance,
     fundPlan,
     bonds,
-  }), [params, vals, wife, work, insPolicies, allInsValues, yenPlan, fundPlan, bonds, yutoriEff, pensionMeMonthly, pensionWifeMonthly])
+  }), [params, vals, wife, work, insPolicies, allInsValues, yenPlan, fundPlan, bonds, yutoriEff, pensionMeMonthly, pensionWifeMonthly, myIncomeIn])
 
   // ライフイベント（オンにしたものだけ）込みの1本で計算する
   // マイホームの土地・建物・頭金は homest の予算（お金ちゃんの「家」タブと同じ画面）から受け取る
@@ -1632,9 +1647,10 @@ export default function SimTab() {
   const zeroAge          = findZeroAge(sim)
   // 月の生活費＝安心＋彩り＋家賃＋ときめき＋冒険の月割り
   const monthlyLiving    = monthlyExpense + params.monthlyRent + yutoriEff / 12
-  const wifeIncomeNow    = wifeIncomeAt(wife, [child1, child2], 0)
+  const wifeIncomeNow    = toNetNow(wifeIncomeAt(wife, [child1, child2], 0))
+  const myNetNow         = toNetNow(myIncomeIn)
   // 家計の収支（積立は使ったお金ではないので引かない）と、預金の増減（投信積立の分だけ預金から投資へ移る）
-  const householdNow     = vals.myIncome + wifeIncomeNow - monthlyLiving * 12
+  const householdNow     = myNetNow + wifeIncomeNow - monthlyLiving * 12
   const fundInvestAnnual = sim[0]?.fundInvest ?? vals.monthlyFundInvest * 12
   const annualSurplusNow = householdNow - fundInvestAnnual
   // 子どもが生まれる前は、妻の手取りを0円として計算している
@@ -1804,7 +1820,7 @@ export default function SimTab() {
           <SumCard
             label="今年の家計の収支"
             value={fmtSign(householdNow)}
-            sub={`手取り あなた ${fmt(vals.myIncome)} ＋ 妻 ${fmt(wifeIncomeNow)}${wifeBeforeBirth ? '（出産前は0円）' : ''} − 生活費 ${fmt(monthlyLiving * 12)}。` +
+            sub={`手取り あなた ${fmt(myNetNow)} ＋ 妻 ${fmt(wifeIncomeNow)}${wifeBeforeBirth ? '（出産前は0円）' : ''} − 生活費 ${fmt(monthlyLiving * 12)}。` +
               (fundInvestAnnual
                 ? `投信積立 ${fmt(fundInvestAnnual)} を引くと、預金は年 ${annualSurplusNow < 0 ? '▲' : '+'}${fmt(annualSurplusNow)}（積立分は投資に移るだけ）`
                 : '')}
@@ -1912,11 +1928,22 @@ export default function SimTab() {
       <Section icon="💼" title="収入と働き方"
         summary={`あなた${man(vals.myIncome)}・妻${man(wifeIncomeNow)}／定年${retireAge}歳／${work.me.reducedFrom}歳から${work.me.reducedRate}%`}>
         <div className="sim-fields">
-          <Field label="あなたの手取り年収" unit="円 / 年" note={incomeNote} fetched wide value={vals.myIncome} onChange={setV('myIncome')} />
-          <Field label="収入の伸び率" unit="% / 年" note="昇給。あなたの手取りに、昇給が止まる年齢まで（妻は段階の額のまま）" value={params.incomeGrowth} onChange={setP('incomeGrowth')} />
+          <Choice label="収入の入れ方" note={isGross ? '額面（税・社会保険料を引く前）で入れ、計算では手取りの目安に直す' : '手取り（口座に入る額）で入れる'}
+            options={[['net', '手取り'], ['gross', '額面']]} value={params.incomeBasis || 'net'}
+            onChange={v => setParams(p => ({ ...p, incomeBasis: v,
+              // 額面に切り替えたとき、まだ額面年収が無ければ今の手取りから逆算した額を入れておく
+              myGross: v === 'gross' && !(Number(p.myGross) > 0) ? Math.round(grossOf(vals.myIncome) / 10_000) * 10_000 : p.myGross }))} />
+          {isGross ? (
+            <Field label="あなたの額面年収" unit="円 / 年" wide
+              note={`手取りの目安 ${fmt(netOf(params.myGross))}（年間タブの手取りは ${fmt(vals.myIncome)}）`}
+              value={params.myGross || 0} onChange={setP('myGross')} />
+          ) : (
+            <Field label="あなたの手取り年収" unit="円 / 年" note={incomeNote} fetched wide value={vals.myIncome} onChange={setV('myIncome')} />
+          )}
+          <Field label="収入の伸び率" unit="% / 年" note={`昇給。あなたの${L}に、昇給が止まる年齢まで（妻は段階の額のまま）`} value={params.incomeGrowth} onChange={setP('incomeGrowth')} />
           <Field label="定年（退職予定年齢）" unit="歳" note="積立・DC掛金が止まり、生活費が退職後の割合になる" value={params.retireAge} onChange={setP('retireAge')} />
         </div>
-        <div className="sim-subhead">妻の手取り年収 <span className="sim-section-note">末っ子の年齢ごとの、その年の手取りの総額（段階の額は足し上げない）</span></div>
+        <div className="sim-subhead">妻の{L}年収 <span className="sim-section-note">末っ子の年齢ごとの、その年の{L}の総額（段階の額は足し上げない）</span></div>
         <div className="sim-events">
           <div className="sim-event-body">
             <EventNumField label="基本（段階の前・子どもがいない場合）" unit="円 / 年" wide
@@ -1936,7 +1963,7 @@ export default function SimTab() {
               </div>
             ))}
             <p className="sim-ef-note">
-              今年の妻の手取り {fmt(wifeIncomeNow)}（ライフイベントの子どもの年齢で計算。子どもをオフにすると基本の額）
+              今年の妻の手取り {fmt(wifeIncomeNow)}{isGross ? '（目安）' : ''}（ライフイベントの子どもの年齢で計算。子どもをオフにすると基本の額）
             </p>
           </div>
         </div>
@@ -1944,12 +1971,12 @@ export default function SimTab() {
         <div className="sim-events">
           <WorkFields title="あなた" w={work.me} ageNow={params.currentAge}
             onChange={patch => setWork(x => ({ ...x, me: { ...x.me, ...patch } }))}
-            incomeAt={age => workIncomeAt(vals.myIncome, work.me, age, params.currentAge, params.incomeGrowth)} />
+            incomeAt={age => workIncomeAt(myIncomeIn, work.me, age, params.currentAge, params.incomeGrowth)} L={L} />
           <WorkFields title="妻" w={work.wife} ageNow={params.wifeAge}
             onChange={patch => setWork(x => ({ ...x, wife: { ...x.wife, ...patch } }))}
-            incomeAt={age => workIncomeAt(wifeIncomeAt(wife, [child1, child2], age - params.wifeAge), work.wife, age, params.wifeAge, 0)} />
+            incomeAt={age => workIncomeAt(wifeIncomeAt(wife, [child1, child2], age - params.wifeAge), work.wife, age, params.wifeAge, 0)} L={L} />
           <p className="sim-ef-note">
-            金額は手取りの年額。65歳以降の年収は物価では増やしません。働きながら年金を受け取っても減らさない前提です（在職老齢年金は考えない）。
+            金額は{L}の年額{isGross ? '（計算では人ごとに手取りの目安に直す）' : ''}。65歳以降の年収は物価では増やしません。働きながら年金を受け取っても減らさない前提です（在職老齢年金は考えない）。
           </p>
         </div>
       </Section>
@@ -2070,7 +2097,7 @@ export default function SimTab() {
                 ＝ これまで {fmt(r.past)} ＋ これからの厚生年金 {fmt(r.kosei)} ＋ 基礎年金 {fmt(r.kiso)}
               </p>
             ))}
-            <p>収入がある年は厚生年金に入る、収入がない年は国民年金（妻は第3号）として計算。額面は手取り÷0.77で推計、基礎年金の満額は月69,308円で計算。受給開始より後に働いた分は入れていません。今の賃金水準の金額です</p>
+            <p>収入がある年は厚生年金に入る、収入がない年は国民年金（妻は第3号）として計算。{isGross ? '額面はそのまま使い' : '額面は手取り÷0.77で推計'}、基礎年金の満額は月69,308円で計算。受給開始より後に働いた分は入れていません。今の賃金水準の金額です</p>
           </div>
         )}
         <p className="sim-ef-note sim-section-foot">
