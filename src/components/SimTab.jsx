@@ -169,6 +169,18 @@ const homeFee = (home) => (home.miscCost != null ? Number(home.miscCost) : homeP
 // 借入金＝土地＋建物＋諸経費−頭金（諸経費もローンに入れ、頭金で相殺する）
 const loanPrincipal = (home) => homePrice(home) + homeFee(home) - Number(home.downPayment)
 
+// DC（退職金）を一時金で受け取る額（runSim と同じ増やし方）。年金で受け取る場合は0
+function dcLumpOf(p) {
+  if (p.dcMode === 'annuity') return 0
+  const r = (Number(p.returnRate) || 0) / 100
+  const dcAge = Math.max(Number(p.dcReceiveAge) || p.startAge, p.startAge)
+  let dc = Number(p.dcAssets) || 0
+  for (let age = p.startAge; age <= dcAge; age++) {
+    dc += Math.max(0, dc) * r + (age < dcAge && age < p.retireAge ? (Number(p.monthlyDCInvest) || 0) * 12 : 0)
+  }
+  return Math.round(dc)
+}
+
 // ローンの返済スケジュール（繰上げ返済込み）。k＝購入から何年目か（0が購入の年）
 //   毎月の元利均等返済を12か月分まとめ、年末に繰上げ返済する
 //   期間短縮：毎月の返済額はそのまま、早く終わる／返済額を減らす：終わる年はそのまま、毎月の返済額を下げる
@@ -307,7 +319,7 @@ const MODEL_ASSUMPTIONS = [
   '公的年金は物価上昇率でそのまま増える（マクロ経済スライドによる目減りは考慮していない）',
   '投資は投信・DCとも同じ想定利回りで毎年一定に増える（暴落・順序リスクなし）',
   '投信は「投信の計画」の積立（月額・年齢の範囲）と取り崩し（年額）どおりに動かす。計画が無ければ資産タブの積立額を退職まで続ける',
-  '子どもの生活費（教育費以外）・妊活・固定資産税・臨時の収入/支出はライフイベントで入れた分だけ。臨時の分は物価上昇を掛けない',
+  '子どもの生活費（教育費以外）・妊活・固定資産税・臨時の収入/支出はライフイベントで入れた分だけ。家具・家電・引越し（homestの暮らしの準備）は購入の年の特別費（臨時）。臨時の分は物価上昇を掛けない',
   '債券・一時払いの外貨建て保険は、買う年に預金から移し、利回りで毎年増え、売る年に預金へ戻す（為替・解約控除・税金は考えない）',
   'お金が足りないときは 預金 → 外貨保険（一部解約。返戻金・保険料も同じ割合で減る）→ 債券 → 投信 の順に崩す。DCは受け取るまで崩せない。それでも足りない分は「足りない額」として累積する（借入の利息は考えない）',
   '家は「土地（値上がり率）＋建物（耐用年数で残存割合まで直線で減る）− ローン残高」を純資産として別に表示。生活費には使えないので、使えるお金・資産が尽きる年齢・合格ラインには入れない',
@@ -453,6 +465,8 @@ function runSim(p, events) {
         // 購入時に頭金と諸経費（物件価格×諸経費率。登記・仲介手数料・税など）を現金で払う
         // 購入の年に払うのは頭金だけ。諸経費は借入金に入っている
         if (t === bought) cost('homeDown', Number(home.downPayment))
+        // 暮らしの準備（家具・家電・引越し）：購入の年の一時的な出費（特別費）
+        if (t === bought && Number(home.livingCost) > 0) cost('oneOff', Number(home.livingCost))
         // 親などからの贈与（頭金に充てる）は購入の年の収入
         if (t === bought && Number(home.gift) > 0) { extraIncome += Number(home.gift); b.gift = Number(home.gift) }
         const yr = t >= bought ? sched[t - bought] : null
@@ -954,7 +968,7 @@ function YenInsurance({ rows, onChange }) {
 
 // 繰上げ返済（あなたの年齢で指定）
 const newPrepay = (age) => ({ id: `p${Date.now()}`, age, amount: 5_000_000, full: false, mode: 'shorten' })
-function Prepays({ rows, onChange, defaultAge, deductEndAge, endAge, origEndAge }) {
+function Prepays({ rows, onChange, defaultAge, deductEndAge, endAge, origEndAge, dcLump }) {
   const upd = (id, patch) => onChange(rows.map(r => (r.id === id ? { ...r, ...patch } : r)))
   return (
     <div className="sim-ef">
@@ -963,16 +977,24 @@ function Prepays({ rows, onChange, defaultAge, deductEndAge, endAge, origEndAge 
         <div key={r.id} className="sim-ef-row sim-fundplan-row">
           <NumInput className="sim-mini-input" value={r.age} onChange={v => upd(r.id, { age: v })} />
           <span className="sim-ef-unit">歳で</span>
-          {r.full
+          {r.source === 'dc'
+            ? <span className="sim-ef-unit"><strong>退職金（DC）{fmt(dcLump || 0)}</strong></span>
+            : r.full
             ? <span className="sim-ef-unit"><strong>残り全部（完済）</strong></span>
             : <>
                 <NumInput className="sim-mini-input sim-mini-input--wide" value={r.amount} onChange={v => upd(r.id, { amount: v })} />
                 <span className="sim-ef-unit">円</span>
               </>}
-          <select className="sim-mini-select" value={r.full ? 'full' : r.mode}
-            onChange={e => upd(r.id, e.target.value === 'full' ? { full: true } : { full: false, mode: e.target.value })}>
+          <select className="sim-mini-select" value={r.source === 'dc' ? 'dc' : r.full ? 'full' : r.mode}
+            onChange={e => {
+              const v = e.target.value
+              upd(r.id, v === 'full' ? { full: true, source: null }
+                : v === 'dc' ? { full: false, source: 'dc', mode: 'shorten' }
+                : { full: false, source: null, mode: v })
+            }}>
             <option value="shorten">期間短縮</option>
             <option value="reduce">返済額を減らす</option>
+            <option value="dc">退職金（DC）の額で期間短縮</option>
             <option value="full">完済</option>
           </select>
           <button type="button" className="sim-row-del" onClick={() => onChange(rows.filter(x => x.id !== r.id))} aria-label="この行を消す">×</button>
@@ -1235,10 +1257,14 @@ export default function SimTab() {
   // FPプランの前提を入れる。今の設定を控えとしてスプシに保存してから上書きする
   const [fpMsg, setFpMsg] = useState('')
   const applyFpPlan = async () => {
-    if (!window.confirm(`${FP_PLAN_LABEL}の前提で、ライフプランの設定を上書きします。\n今の設定は「${BACKUP_TYPE}」として保存し、あとで戻せます。よろしいですか？`)) return
+    if (!window.confirm(`${FP_PLAN_LABEL}の前提で、ライフプランの設定を上書きします。\n初めて入れる前の設定は「${BACKUP_TYPE}」として保存してあり、あとで戻せます。よろしいですか？`)) return
     try {
-      setFpMsg('今の設定を控えに保存中…')
-      await gasApi.savePJData(BACKUP_TYPE, JSON.parse(settingsJson))
+      // 控えは最初の1回だけ保存する（2回目以降に押しても、FPプランを入れる前の設定を上書きしない）
+      const prev = await gasApi.getPJData(BACKUP_TYPE)
+      if (!prev?.data) {
+        setFpMsg('今の設定を控えに保存中…')
+        await gasApi.savePJData(BACKUP_TYPE, JSON.parse(settingsJson))
+      }
     } catch {
       setFpMsg('控えの保存に失敗したので、上書きしませんでした')
       return
@@ -1564,11 +1590,21 @@ export default function SimTab() {
     return () => window.removeEventListener('message', onMsg)
   }, [])
   const homestLinked = home.useHomest !== false && Boolean(homestPlan?.total > 0)
-  const homeEff = useMemo(() => (homestLinked
+  const homeBase = useMemo(() => (homestLinked
     ? { ...home, landPrice: homestPlan.landPrice * 10_000, buildingPrice: homestPlan.buildingPrice * 10_000, downPayment: homestPlan.downPayment * 10_000,
-        miscCost: homestPlan.miscCost != null ? homestPlan.miscCost * 10_000 : null,
+        // 暮らしの準備（家具・家電・引越し）は家の費用（諸経費）から外し、購入の年の一時的な出費にする
+        miscCost: homestPlan.miscCost != null ? (homestPlan.miscCost - (Number(homestPlan.livingCost) || 0)) * 10_000 : null,
+        livingCost: (Number(homestPlan.livingCost) || 0) * 10_000,
         gift: (Number(homestPlan.gift) || 0) * 10_000, buildExtra: (Number(homestPlan.buildExtra) || 0) * 10_000 }
     : home), [home, homestPlan, homestLinked])
+  // 繰上げ返済の「退職金（DC）の額」は、DCを一時金で受け取る額に置き換える
+  const dcLump = useMemo(() => dcLumpOf(simParams), [simParams])
+  const homeEff = useMemo(() => ({
+    ...homeBase,
+    // 借入額を決めていれば、頭金（現金で払う分）＝ 土地＋建物＋諸経費 − 借入額
+    ...(Number(homeBase.loanAmount) > 0 ? { downPayment: homePrice(homeBase) + homeFee(homeBase) - Number(homeBase.loanAmount) } : {}),
+    prepays: (homeBase.prepays || []).map(r => (r.source === 'dc' ? { ...r, amount: dcLump, full: false } : r)),
+  }), [homeBase, dcLump])
 
   // ローンの返済スケジュール（画面の表示用。繰上げ返済あり／なし）
   const homeBuyAge     = params.currentAge + Number(homeEff.yearsFromNow)
@@ -2177,6 +2213,7 @@ export default function SimTab() {
                   <p className="sim-ef-note">
                     🏡 土地 {fmt(homeEff.landPrice)} ／ 建物 {fmt(homeEff.buildingPrice)} ／ 頭金 {fmt(homeEff.downPayment)}
                     {homeEff.gift > 0 && `（うち贈与 ${fmt(homeEff.gift)}。購入の年の収入に入れる）`}
+                    {homeEff.livingCost > 0 && ` ／ 暮らしの準備 ${fmt(homeEff.livingCost)}（家具・家電・引越し。家の費用には入れず、購入の年の特別費）`}
                     （「家」タブ＝homestの予算から。変更は「家」タブで）
                   </p>
                 ) : (
@@ -2197,15 +2234,17 @@ export default function SimTab() {
                   ? <p className="sim-ef-note">諸経費 {fmt(homeEff.miscCost)}（「家」タブで入力した額。借入金に入れる）</p>
                   : <EventNumField label="諸経費" unit="% （物件価格に対して。借入金に入れる。「家」タブで金額を入れるとそちらを使う）"
                       value={home.feeRate} onChange={v => setHome(p => ({ ...p, feeRate: v }))} />}
+                <EventNumField label="借入額" unit="円（0なら 土地＋建物＋諸経費−頭金。決めると頭金はその残り）" wide
+                  value={home.loanAmount || 0} onChange={v => setHome(p => ({ ...p, loanAmount: v }))} />
                 <EventNumField label="ローン期間" unit="年"
                   value={home.loanYears} onChange={v => setHome(p => ({ ...p, loanYears: v }))} />
-                <EventNumField label="ローン金利" unit="% / 年"
+                <EventNumField label="ローン金利" unit="% / 年（団信の特約の上乗せも含めて）"
                   value={home.loanRate} onChange={v => setHome(p => ({ ...p, loanRate: v }))} />
                 <Prepays rows={home.prepays || []} onChange={rows => setHome(p => ({ ...p, prepays: rows }))}
                   defaultAge={Math.max(params.retireAge, homeBuyAge + Number(home.deductYears ?? 13))}
                   deductEndAge={Number(home.deductYears ?? 13) > 0 ? homeBuyAge + Number(home.deductYears ?? 13) - 1 : null}
                   endAge={homeSched.length ? homeBuyAge + homeSched.length - 1 : null}
-                  origEndAge={homeOrigSched.length ? homeBuyAge + homeOrigSched.length - 1 : null} />
+                  origEndAge={homeOrigSched.length ? homeBuyAge + homeOrigSched.length - 1 : null} dcLump={dcLump} />
                 <p className="sim-ef-note">
                   固定資産税・都市計画税（自動計算）：1〜3年目 年{fmt(propertyTaxAt(homeEff, 0))} ／ 4年目 年{fmt(propertyTaxAt(homeEff, 3))} ／ 20年目 年{fmt(propertyTaxAt(homeEff, 19))}。
                   土地は価格の70%、建物は建築費の60%（毎年少しずつ下がる）を評価額とし、住宅用地の特例と新築3年間の減額を入れた目安

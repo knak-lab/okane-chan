@@ -34,20 +34,19 @@ export const FP_PLAN = {
     enabled: true, useHomest: true, yearsFromNow: 1,
     landPrice: 26_000_000, buildingPrice: 36_000_000, miscCost: 1_800_000,
     downPayment: 8_800_000, gift: 4_400_000,
-    loanYears: 35, loanRate: 1.7, stopRent: true,
+    // ローンは JAいるま野（事前相談 2026-12-04）：借入5,500万円・35年・変動1.135%（手数料定率型）＋ 団信の特約0.1%
+    //   借入額を決めるので、homest の総額との差は頭金（現金）になる
+    loanAmount: 55_000_000, loanYears: 35, loanRate: 1.235, stopRent: true,
     // 長期優良住宅・子育て世帯（入居の年末に19歳未満の子）
     deductLimit: 50_000_000, deductYears: 13,
-    // 57歳（2041年）に約2,500万円を繰上げ返済、60歳（2044年）に退職金で完済
+    // 繰上げ返済は預金からは出さない：57歳（2041年）に債券の1,400万円、60歳（2044年）に退職金（DC）の額
     prepays: [
-      { id: 'fp-p1', age: 57, amount: 25_000_000, full: false, mode: 'shorten' },
-      { id: 'fp-p2', age: 60, amount: 0, full: true, mode: 'shorten' },
+      { id: 'fp-p1', age: 57, amount: 14_000_000, full: false, mode: 'shorten' },
+      { id: 'fp-p2', age: 60, amount: 0, full: false, mode: 'shorten', source: 'dc' },
     ],
   },
-  // 2027年：家具・家電300万、引越し10万
-  oneOffs: [
-    { id: 'fp-o1', year: 2027, kind: 'expense', amount: 3_000_000, memo: '家具・家電（FP）' },
-    { id: 'fp-o2', year: 2027, kind: 'expense', amount: 100_000, memo: '引越し（FP）' },
-  ],
+  // 家具・家電（FP 300万）・引越し（FP 10万）は homest の「暮らしの準備」に入っているので、臨時の支出には入れない（二重に数えない）
+  oneOffs: [],
   // 投資信託は積立も取り崩しもしない（560万円のまま）
   fundPlan: [],
   // 2027年に1,400万円を債券（年4%）で運用し、2040年に元本分を戻して繰上げ返済に使う
