@@ -215,18 +215,18 @@ function annualLoanPayment(principal, ratePercent, years) {
   return monthly * 12
 }
 
-// 妻の手取り年収。末っ子の年齢が各段階に達するごとに上乗せする。
-// 子どもがいない／まだ生まれていない場合は、全段階を上乗せした額（フルで働ける）とする
+// 妻の手取り年収（その年の総額）。末っ子の年齢で段階が決まり、各段階の額はその年の手取りの総額（足し上げない）。
+// どの段階にも届いていない年（子が小さいうち）は「基本」の額
 function wifeIncomeAt(wife, children, t) {
   const ages = children.filter(c => c.enabled).map(c => Number(c.currentAge) + t)
-  // 子どもなし → ベースのみ。出産前（最年長の子が0歳未満）→ 働いていないので0
+  // 子どもなし → 基本のみ。出産前（最年長の子が0歳未満）→ 働いていないので0
   if (ages.length === 0) return Number(wife.base)
   if (Math.max(...ages) < 0) return 0
   const youngest = Math.min(...ages)
-  return (wife.stages || []).reduce(
-    (s, st) => s + (youngest >= Number(st.fromAge) ? Number(st.add) : 0),
-    Number(wife.base)
-  )
+  const reached = (wife.stages || [])
+    .filter(st => youngest >= Number(st.fromAge))
+    .sort((a, b) => Number(b.fromAge) - Number(a.fromAge))[0]
+  return reached ? Number(reached.add) || 0 : Number(wife.base)
 }
 
 // 60歳以降の働き方（夫婦それぞれ、本人の年齢で判定）
@@ -311,7 +311,7 @@ const MODEL_ASSUMPTIONS = [
   '債券・一時払いの外貨建て保険は、買う年に預金から移し、利回りで毎年増え、売る年に預金へ戻す（為替・解約控除・税金は考えない）',
   'お金が足りないときは 預金 → 外貨保険（一部解約。返戻金・保険料も同じ割合で減る）→ 債券 → 投信 の順に崩す。DCは受け取るまで崩せない。それでも足りない分は「足りない額」として累積する（借入の利息は考えない）',
   '家は「土地（値上がり率）＋建物（耐用年数で残存割合まで直線で減る）− ローン残高」を純資産として別に表示。生活費には使えないので、使えるお金・資産が尽きる年齢・合格ラインには入れない',
-  '収入は「60歳以降の働き方」どおり（夫婦それぞれの年齢で、昇進などの昇給・昇給停止・減額・65歳以降の年収・引退）。昇給は「◯年後に手取り年◯円になる」で入れ、その年からは指定額に伸び率と減額の割合を掛ける。65歳以降の年収は物価では増やさない',
+  '妻の手取りは末っ子の年齢ごとの段階の額（その年の総額。足し上げず、昇給も掛けない）。収入は「60歳以降の働き方」どおり（夫婦それぞれの年齢で、昇進などの昇給・昇給停止・減額・65歳以降の年収・引退）。昇給は「◯年後に手取り年◯円になる」で入れ、その年からは指定額に伸び率と減額の割合を掛ける。65歳以降の年収は物価では増やさない',
   '働きながら年金を受け取っても減らさない（在職老齢年金の減額は考えない）。退職金・生活費の切り替えは「退職予定年齢」で行う',
   'あなたの年金は65歳の見込み額を元に、繰下げは1か月0.7%増・繰上げは1か月0.4%減で計算（妻の年金は、見込み額を入れるときは入力した額のまま、自動計算では妻も同じく増減）。自動計算は定期便のこれまでの分＋これからの年収で厚生年金・基礎年金を足す（額面は手取り÷0.77で推計）',
   '教育費は子が6〜22歳の16年間に均等割り。児童手当（0〜2歳 月1.5万・3〜18歳 月1万）は収入に入れる。高校/大学無償化・奨学金は入っていない',
@@ -376,7 +376,7 @@ function runSim(p, events) {
     const children      = events ? [events.child1, events.child2] : []
     // 収入は退職年齢ではなく、夫婦それぞれの働き方（年齢）で決まる
     const incomeMe      = workIncomeAt(myIncome, work.me, age, startAge, incomeGrowth)
-    const incomeWife    = workIncomeAt(wifeIncomeAt(wife, children, t), work.wife, wifeAge + t, wifeAge, incomeGrowth)
+    const incomeWife    = workIncomeAt(wifeIncomeAt(wife, children, t), work.wife, wifeAge + t, wifeAge, 0)  // 妻の段階の額はその年の総額なので昇給は掛けない
     const annualIncome  = incomeMe + incomeWife
     const fundInvest    = fundPlan
       ? planRows('invest', age).reduce((s, r) => s + (Number(r.amount) || 0) * 12, 0)
@@ -1170,7 +1170,7 @@ export default function SimTab() {
   const [insData,    setInsData]    = useState(null)
   const [loadMsg,    setLoadMsg]    = useState('')
 
-  // 妻の手取り年収：基本額＋末っ子が各年齢に達したら上乗せ
+  // 妻の手取り年収：末っ子が各年齢に達したら、その段階の額（総額）になる
   const [wife, setWife] = useState({
     base: 0,
     stages: [{ fromAge: 3, add: 0 }, { fromAge: 6, add: 0 }, { fromAge: 12, add: 0 }],
@@ -1503,7 +1503,7 @@ export default function SimTab() {
     const wifeR = projectPension({
       past: Number(params.pensionPastWife) || (Number(params.wifePensionMonthly) || 0) * 12, months: params.pensionMonthsWife,
       ageNow: Number(params.wifeAge), startAge: Number(params.wifePensionStartAge), growth,
-      incomeAt: (age, t) => workIncomeAt(wifeIncomeAt(wife, [child1, child2], t), work.wife, age, Number(params.wifeAge), growth),
+      incomeAt: (age, t) => workIncomeAt(wifeIncomeAt(wife, [child1, child2], t), work.wife, age, Number(params.wifeAge), 0),
     })
     return { me, wife: wifeR }
   }, [params, vals.myIncome, vals.pensionMonthly, wife, work, child1, child2])
@@ -1877,13 +1877,13 @@ export default function SimTab() {
         summary={`あなた${man(vals.myIncome)}・妻${man(wifeIncomeNow)}／定年${retireAge}歳／${work.me.reducedFrom}歳から${work.me.reducedRate}%`}>
         <div className="sim-fields">
           <Field label="あなたの手取り年収" unit="円 / 年" note={incomeNote} fetched wide value={vals.myIncome} onChange={setV('myIncome')} />
-          <Field label="収入の伸び率" unit="% / 年" note="昇給。夫婦の手取りに、昇給が止まる年齢まで" value={params.incomeGrowth} onChange={setP('incomeGrowth')} />
+          <Field label="収入の伸び率" unit="% / 年" note="昇給。あなたの手取りに、昇給が止まる年齢まで（妻は段階の額のまま）" value={params.incomeGrowth} onChange={setP('incomeGrowth')} />
           <Field label="定年（退職予定年齢）" unit="歳" note="積立・DC掛金が止まり、生活費が退職後の割合になる" value={params.retireAge} onChange={setP('retireAge')} />
         </div>
-        <div className="sim-subhead">妻の手取り年収 <span className="sim-section-note">末っ子の成長に合わせて上乗せ（子どもがいない・生まれる前は全額）</span></div>
+        <div className="sim-subhead">妻の手取り年収 <span className="sim-section-note">末っ子の年齢ごとの、その年の手取りの総額（段階の額は足し上げない）</span></div>
         <div className="sim-events">
           <div className="sim-event-body">
-            <EventNumField label="基本" unit="円 / 年" wide
+            <EventNumField label="基本（段階の前・子どもがいない場合）" unit="円 / 年" wide
               value={wife.base} onChange={v => setWife(w => ({ ...w, base: v }))} />
             {wife.stages.map((st, i) => (
               <div key={i} className="sim-ef">
@@ -1892,15 +1892,15 @@ export default function SimTab() {
                   <span className="sim-ef-unit">末っ子が</span>
                   <NumInput className="sim-mini-input" value={st.fromAge}
                     onChange={v => setWife(w => ({ ...w, stages: w.stages.map((x, j) => j === i ? { ...x, fromAge: v } : x) }))} />
-                  <span className="sim-ef-unit">歳から ＋</span>
+                  <span className="sim-ef-unit">歳から 年</span>
                   <NumInput className="sim-mini-input sim-mini-input--wide" value={st.add}
                     onChange={v => setWife(w => ({ ...w, stages: w.stages.map((x, j) => j === i ? { ...x, add: v } : x) }))} />
-                  <span className="sim-ef-unit">円 / 年</span>
+                  <span className="sim-ef-unit">円（総額）</span>
                 </div>
               </div>
             ))}
             <p className="sim-ef-note">
-              今年の妻の手取り {fmt(wifeIncomeNow)}（ライフイベントの子どもの年齢で計算。子どもをオフにすると全額）
+              今年の妻の手取り {fmt(wifeIncomeNow)}（ライフイベントの子どもの年齢で計算。子どもをオフにすると基本の額）
             </p>
           </div>
         </div>
@@ -1911,7 +1911,7 @@ export default function SimTab() {
             incomeAt={age => workIncomeAt(vals.myIncome, work.me, age, params.currentAge, params.incomeGrowth)} />
           <WorkFields title="妻" w={work.wife} ageNow={params.wifeAge}
             onChange={patch => setWork(x => ({ ...x, wife: { ...x.wife, ...patch } }))}
-            incomeAt={age => workIncomeAt(wifeIncomeAt(wife, [child1, child2], age - params.wifeAge), work.wife, age, params.wifeAge, params.incomeGrowth)} />
+            incomeAt={age => workIncomeAt(wifeIncomeAt(wife, [child1, child2], age - params.wifeAge), work.wife, age, params.wifeAge, 0)} />
           <p className="sim-ef-note">
             金額は手取りの年額。65歳以降の年収は物価では増やしません。働きながら年金を受け取っても減らさない前提です（在職老齢年金は考えない）。
           </p>
