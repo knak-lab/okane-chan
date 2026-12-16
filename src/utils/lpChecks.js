@@ -262,10 +262,10 @@ export function runWhatIfs(simParams, events, simulate, whatIfs, judge) {
   }
 }
 
-// 合格ライン：①手元のお金（預金＋投信＋外貨保険。DCと家は除く）が生活費の○か月分を割らない ②最後の年に○円以上残る
+// 合格ライン：①手元のお金（預金＋投信＋外貨保険＋債券。DCと家は除く）が生活費の○か月分を割らない ②最後の年に○円以上残る
 export function checkPlan(series, minMonths, target) {
   const lowYears = series.filter(d => {
-    const handy = d.cash + d.invest + d.ins
+    const handy = d.cash + d.invest + d.ins + (d.bond || 0)
     return handy < (d.expense || 0) / 12 * minMonths
   }).map(d => d.age)
   const last = series[series.length - 1]

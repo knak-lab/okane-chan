@@ -21,10 +21,10 @@ const DETAIL = [
     ['homeDown', '頭金'], ['car', '車'], ['edu', '教育費'], ['premium', '保険料'], ['oneOff', '臨時'], ['prepay', '繰上げ返済'],
   ] },
   { group: '投資', cls: 'mv', cols: [
-    ['fundInvest', '積立'], ['withdrawn', '取り崩し'], ['autoDraw', '計画外'],
+    ['fundInvest', '積立'], ['withdrawn', '取り崩し'], ['bondBuy', '債券買う'], ['bondSell', '債券売る'], ['autoDraw', '計画外'],
   ] },
   { group: '年末・使えるお金', cls: 'bal', cols: [
-    ['endCash', '預金'], ['endInvest', '投信'], ['endIns', '保険'], ['endDcFree', 'DC'],
+    ['endCash', '預金'], ['endInvest', '投信'], ['endBond', '債券'], ['endIns', '保険'], ['endDcFree', 'DC'],
   ] },
   { group: '年末・使えないお金', cls: 'lock', cols: [
     ['endDcLock', 'DC（受取前）'], ['endHome', '家（純資産）'],
@@ -107,7 +107,7 @@ export default function LPYearTable({ sim, wifeAge, kids }) {
         {toolbar}
         {full && <p className="lpy-hint">スマホは横向きにすると見やすくなります</p>}
         {table}
-        <p className="lpy-note">収支＝収入−支出（投信への積立・取り崩しは資産の移動なので含めない）。「計画外」は預金が足りずに保険・投信を自動で崩した額で、その年は色が付きます。使えないお金＝受け取り前のDCと家の純資産</p>
+        <p className="lpy-note">収支＝収入−支出（投信への積立・取り崩し、債券の購入・売却は資産の移動なので含めない）。「計画外」は預金が足りずに保険・投信を自動で崩した額で、その年は色が付きます。使えないお金＝受け取り前のDCと家の純資産</p>
       </div>
     </details>
   )
