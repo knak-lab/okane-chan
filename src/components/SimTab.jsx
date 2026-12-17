@@ -173,7 +173,7 @@ const loanPrincipal = (home) => homePrice(home) + homeFee(home) - Number(home.do
 // DC（退職金）を一時金で受け取る額（runSim と同じ増やし方）。年金で受け取る場合は0
 function dcLumpOf(p) {
   if (p.dcMode === 'annuity') return 0
-  const r = (Number(p.returnRate) || 0) / 100
+  const r = (p.dcReturnRate != null && p.dcReturnRate !== '' ? Number(p.dcReturnRate) || 0 : Number(p.returnRate) || 0) / 100
   const dcAge = Math.max(Number(p.dcReceiveAge) || p.startAge, p.startAge)
   let dc = Number(p.dcAssets) || 0
   for (let age = p.startAge; age <= dcAge; age++) {
@@ -372,13 +372,15 @@ function runSim(p, events) {
           monthlyFundInvest, monthlyDCInvest, extraSaving = 0, monthlyExpense, monthlyRent,
           yutoriAnnual, pensionMonthly, wifeAge, wifePensionMonthly, wifePensionStartAge,
           insuranceLumps = [], retireExpenseRate = 100,
-          fundAssets = 0, dcAssets = 0, dcReceiveAge = 60, dcMode = 'lump', dcYears = 10,
+          fundAssets = 0, dcAssets = 0, dcReceiveAge = 60, dcMode = 'lump', dcYears = 10, dcReturnRate = null,
           work = DEFAULT_WORK, insurancePremiums = [], insuranceValues = {},
           childAllowance = true, fundPlan = null, bonds = [], yutoriUntilAge = 0, incomeBasis = 'net' } = p
   // 収入を額面で入れているときは、人ごとに手取りに直してから使う
   const toNet = incomeBasis === 'gross' ? netOf : (v) => v
   if (endAge < startAge) return []
   const rInvest = (returnRate || 0) / 100
+  // DCの利回り：決めていればその値、無ければ投資の想定利回りと同じ
+  const rDc = dcReturnRate != null && dcReturnRate !== '' ? (Number(dcReturnRate) || 0) / 100 : rInvest
   const rCash   = (cashRate || 0) / 100
   let cash   = cashAssets
   let invest = fundAssets
@@ -537,7 +539,7 @@ function runSim(p, events) {
     const premium = insurancePremiums.reduce((sum, x) => sum + (age >= x.fromAge && age <= x.toAge ? x.annual : 0), 0) * insFactor
 
     // DC：受け取るまでは運用と掛金（定年まで）で増える。受け取ったら一時金は全額を預金へ、年金は分けて預金へ
-    dc += Math.max(0, dc) * rInvest + (age < dcAge ? dcInvest : 0)
+    dc += Math.max(0, dc) * rDc + (age < dcAge ? dcInvest : 0)
     let dcPay = 0
     if (age === dcAge) {
       if (dcMode === 'annuity') dcPaysLeft = Math.max(1, Number(dcYears) || 1)
@@ -1232,6 +1234,7 @@ export default function SimTab() {
     childAllowance:  true,  // 児童手当を収入に入れる
     targetAtEnd:     0,     // 合格ライン：想定寿命の年に残したい額（使えるお金）
     dcReceiveAge:    60,    // DC（退職金）を受け取る年齢
+    dcReturnRate:    null,  // DCの想定利回り（未設定なら投資の想定利回りと同じ）
     dcMode:          'lump', // DCの受け取り方：lump（一時金）| annuity（年金）
     dcYears:         10,    // 年金で受け取るときの年数
     yutoriFixed:     0,     // ときめき＋冒険の年額を固定する（0なら年間タブの額）
@@ -1655,6 +1658,7 @@ export default function SimTab() {
     fundAssets:      vals.fundAssets,
     dcAssets:        vals.dcAssets,
     dcReceiveAge:    params.dcReceiveAge,
+    dcReturnRate:    params.dcReturnRate,
     dcMode:          params.dcMode,
     dcYears:         params.dcYears,
     incomeGrowth:    stepMode ? 0 : params.incomeGrowth,
@@ -2107,6 +2111,10 @@ export default function SimTab() {
           <Field label="DC評価額" unit="円" fetched wide value={vals.dcAssets} onChange={setV('dcAssets')} />
           <Field label="DC掛金" unit="円 / 月" note="会社＋自己（給与天引き）。定年まで" fetched wide value={vals.monthlyDCInvest} onChange={setV('monthlyDCInvest')} />
           <Field label="受け取る年齢" unit="歳" note="60〜75歳" value={params.dcReceiveAge} onChange={setP('dcReceiveAge')} />
+          <Field label="DCの想定利回り" unit="% / 年"
+            note={params.dcReturnRate == null || params.dcReturnRate === '' ? `今は投資の想定利回り（${params.returnRate}%）と同じ。入れるとDCだけこの利回り` : `DCだけこの利回り。受け取り額の目安 ${fmt(dcLump)}`}
+            value={params.dcReturnRate == null || params.dcReturnRate === '' ? params.returnRate : params.dcReturnRate}
+            onChange={v => setParams(p => ({ ...p, dcReturnRate: v }))} />
           <Choice label="受け取り方" note={params.dcMode === 'annuity' ? '毎年に分けて預金へ' : '全額を預金へ'}
             options={[['lump', '一時金'], ['annuity', '年金']]} value={params.dcMode} onChange={setP('dcMode')} />
           {params.dcMode === 'annuity' && (
