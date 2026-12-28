@@ -14,6 +14,8 @@ export const FP_PLAN = {
     inflationRate: 0,
     returnRate: 0,
     cashRate: 0,
+    // FPと決めた「預金は1,000万円を割らない（一時的に少し割り込むのは可）」
+    minCash: 10_000_000,
     // 旅行 年20万＋余白 年80万を70歳まで
     yutoriFixed: 1_000_000,
     yutoriUntilAge: 70,
