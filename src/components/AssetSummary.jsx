@@ -71,6 +71,32 @@ function PieLabel({ cx, cy, midAngle, innerRadius, outerRadius, percent }) {
   )
 }
 
+// 外貨保険の合計（円）。解約済み（受け取り済み）の保険は、受け取ったお金が預金に入っているので入れない
+async function calcInsTotal(insValue, usdJpy) {
+  const closed      = await loadInsClosed()
+  const insurances  = fromGas(insValue).filter(ins => !isClosed(closed, ins.name))
+  const currentYear = new Date().getFullYear()
+  let total = 0
+  insurances.forEach(ins => {
+    const svs = ins.surrenderValues
+      .map(s => ({
+        year:   Number(s.year)                  || 0,
+        lump:   parseFloat(s.lumpSumUSD)        || 0,
+        annual: parseFloat(s.installmentAmtUSD) || 0,
+      }))
+      .filter(s => s.lump > 0 || s.annual > 0)
+      .sort((a, b) => a.year - b.year)
+
+    if (!svs.length) return
+
+    // 解約年度（西暦）が現在年以下で最大の行、なければ最初の行
+    const eligible = svs.filter(s => s.year <= currentYear)
+    const sv = eligible.length > 0 ? eligible[eligible.length - 1] : svs[0]
+    total += (sv.annual > 0 ? sv.annual : sv.lump) * usdJpy
+  })
+  return { total: Math.round(total), count: insurances.length }
+}
+
 export default function AssetSummary() {
   const [accounts,   setAccounts]   = useState([])
   const [invRecords, setInvRecords] = useState([])
@@ -125,31 +151,9 @@ export default function AssetSummary() {
       let insMasterCount = 0
       if (insRes.status === 'fulfilled') {
         const usdJpy      = fxRes.status === 'fulfilled' ? (fxRes.value?.rates?.JPY || 150) : 150
-        // 解約済み（受け取り済み）の保険は、受け取ったお金が預金に入っているので合計に入れない
-        const closed      = await loadInsClosed()
-        const insurances  = fromGas(insRes.value).filter(ins => !isClosed(closed, ins.name))
-        insMasterCount    = insurances.length
-        const currentYear = new Date().getFullYear()
-
-        let total = 0
-        insurances.forEach(ins => {
-          const svs = ins.surrenderValues
-            .map(s => ({
-              year:   Number(s.year)                  || 0,
-              lump:   parseFloat(s.lumpSumUSD)        || 0,
-              annual: parseFloat(s.installmentAmtUSD) || 0,
-            }))
-            .filter(s => s.lump > 0 || s.annual > 0)
-            .sort((a, b) => a.year - b.year)
-
-          if (!svs.length) return
-
-          // 解約年度（西暦）が現在年以下で最大の行、なければ最初の行
-          const eligible = svs.filter(s => s.year <= currentYear)
-          const sv = eligible.length > 0 ? eligible[eligible.length - 1] : svs[0]
-          total += (sv.annual > 0 ? sv.annual : sv.lump) * usdJpy
-        })
-        setInsTotal(Math.round(total))
+        const r = await calcInsTotal(insRes.value, usdJpy)
+        insMasterCount = r.count
+        setInsTotal(r.total)
       }
 
       setLoadStatus('done')
@@ -586,7 +590,13 @@ export default function AssetSummary() {
       </SectionAccordion>
 
       <SectionAccordion title="外貨保険" badge={insTotal > 0 ? `¥${insTotal.toLocaleString()}` : null}>
-        <InsuranceSection />
+        <InsuranceSection onSaved={async () => {
+          // 保存したら外貨保険の合計を計算し直す（解約済みの印を反映）
+          try {
+            const [insValue, fx] = await Promise.all([gasApi.getInsurances(), fetch('https://api.frankfurter.dev/v1/latest?from=USD&to=JPY').then(r => r.json()).catch(() => null)])
+            setInsTotal((await calcInsTotal(insValue, fx?.rates?.JPY || 150)).total)
+          } catch { /* 次に読み込んだときに反映される */ }
+        }} />
       </SectionAccordion>
 
       <SectionAccordion title="投資信託" badge={invTotal > 0 ? `¥${invTotal.toLocaleString()}` : null}>
