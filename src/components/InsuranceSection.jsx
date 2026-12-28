@@ -214,7 +214,7 @@ function InsuranceCard({ ins, onUpdate, onRemove, closed, onClosedChange }) {
 }
 
 // ── メイン ──
-export default function InsuranceSection() {
+export default function InsuranceSection({ onSaved }) {
   const [insurances, setInsurances] = useState([])
   const [loadStatus, setLoadStatus] = useState('idle')
   const [loadMsg,    setLoadMsg]    = useState('')
@@ -245,7 +245,8 @@ export default function InsuranceSection() {
       // 解約済みの印は、今ある保険名の分だけ残す
       const names = new Set(insurances.map(x => x.name))
       await saveInsClosed(Object.fromEntries(Object.entries(closedMap).filter(([n]) => names.has(n))))
-      setSaveStatus('saved'); setSaveMsg('保存しました')
+      setSaveStatus('saved')
+      onSaved?.(); setSaveMsg('保存しました')
     } catch (e) {
       setSaveStatus('error'); setSaveMsg(e.message)
     }
