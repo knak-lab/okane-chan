@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { confirmDelete, isBlank } from '../utils/confirmDelete'
 import { gasApi, isGasReady } from '../utils/gasApi'
 import { fromGas, toGas } from '../utils/insuranceUtils'
+import { loadInsClosed, saveInsClosed } from '../utils/insClosed'
 import './InsuranceSection.css'
 
 let _uid = Date.now()
@@ -24,10 +25,31 @@ function calcJPY(usd, rate) {
 }
 
 // ── 契約情報 ──
-function InfoSection({ ins, onChange }) {
+function InfoSection({ ins, onChange, closed, onClosedChange }) {
   const upd = (f, v) => onChange({ ...ins, [f]: v })
+  const thisYM = new Date().toISOString().slice(0, 7)
   return (
     <div className="ins-info">
+      <label className="ins-field ins-field--closed">
+        <span className="ins-field-label">解約済み</span>
+        <span>
+          <input type="checkbox" checked={Boolean(closed)}
+            onChange={e => onClosedChange(e.target.checked ? { closedYM: thisYM, receivedJPY: '' } : null)} />
+          {' '}解約して受け取り済み（資産の合計・ライフプランに入れない。記録は残す）
+        </span>
+      </label>
+      {closed && <>
+        <label className="ins-field">
+          <span className="ins-field-label">受け取った年月</span>
+          <input className="ins-input" value={closed.closedYM || ''} placeholder="2026-12"
+            onChange={e => onClosedChange({ ...closed, closedYM: e.target.value })} />
+        </label>
+        <label className="ins-field">
+          <span className="ins-field-label">受け取った額（円）</span>
+          <input className="ins-input ins-input--num" type="number" value={closed.receivedJPY ?? ''} placeholder="5000000"
+            onChange={e => onClosedChange({ ...closed, receivedJPY: e.target.value })} />
+        </label>
+      </>}
       <label className="ins-field">
         <span className="ins-field-label">保険名</span>
         <input className="ins-input" value={ins.name} onChange={e => upd('name', e.target.value)} placeholder="例: メットライフ終身" />
@@ -149,7 +171,7 @@ function PaymentSection({ ins, onChange }) {
 }
 
 // ── 保険カード ──
-function InsuranceCard({ ins, onUpdate, onRemove }) {
+function InsuranceCard({ ins, onUpdate, onRemove, closed, onClosedChange }) {
   const [isOpen, setIsOpen]   = useState(false)
   const [section, setSection] = useState('info')
   const SECTIONS = [
@@ -163,6 +185,7 @@ function InsuranceCard({ ins, onUpdate, onRemove }) {
       <div className={`ins-header${isOpen ? ' ins-header--open' : ''}`} onClick={() => setIsOpen(p => !p)}>
         <span className="ins-expand">{isOpen ? '▾' : '▸'}</span>
         <span className="ins-card-name">{ins.name || '保険名未設定'}</span>
+        {closed && <span className="ins-card-meta ins-closed-badge">解約済み{closed.closedYM ? `（${closed.closedYM}）` : ''}</span>}
         <span className="ins-card-meta">開始: {ins.startMonth || '—'}</span>
         <span className="ins-card-meta">USD {ins.annualPremiumUSD || '—'} /年</span>
         <button className="ins-remove-card-btn" onClick={e => { e.stopPropagation(); onRemove(ins.id) }}>×</button>
@@ -181,7 +204,7 @@ function InsuranceCard({ ins, onUpdate, onRemove }) {
               </button>
             ))}
           </div>
-          {section === 'info'      && <InfoSection     ins={ins} onChange={onUpdate} />}
+          {section === 'info'      && <InfoSection     ins={ins} onChange={onUpdate} closed={closed} onClosedChange={onClosedChange} />}
           {section === 'surrender' && <SurrenderSection ins={ins} onChange={onUpdate} />}
           {section === 'payments'  && <PaymentSection   ins={ins} onChange={onUpdate} />}
         </div>
@@ -197,14 +220,16 @@ export default function InsuranceSection() {
   const [loadMsg,    setLoadMsg]    = useState('')
   const [saveStatus, setSaveStatus] = useState('idle')
   const [saveMsg,    setSaveMsg]    = useState('')
+  const [closedMap,  setClosedMap]  = useState({})  // 解約済みの印 { 保険名: { closedYM, receivedJPY } }
 
   useEffect(() => { if (isGasReady()) handleLoad() }, [])
 
   const handleLoad = async () => {
     setLoadStatus('loading'); setLoadMsg('')
     try {
-      const data = await gasApi.getInsurances()
+      const [data, closed] = await Promise.all([gasApi.getInsurances(), loadInsClosed()])
       setInsurances(fromGas(data))
+      setClosedMap(closed)
       setLoadStatus('done')
       setLoadMsg(`${(data.masters || []).length}件の保険を読み込みました`)
       setSaveStatus('idle')
@@ -217,6 +242,9 @@ export default function InsuranceSection() {
     setSaveStatus('saving'); setSaveMsg('')
     try {
       await gasApi.saveInsurances(toGas(insurances))
+      // 解約済みの印は、今ある保険名の分だけ残す
+      const names = new Set(insurances.map(x => x.name))
+      await saveInsClosed(Object.fromEntries(Object.entries(closedMap).filter(([n]) => names.has(n))))
       setSaveStatus('saved'); setSaveMsg('保存しました')
     } catch (e) {
       setSaveStatus('error'); setSaveMsg(e.message)
@@ -262,7 +290,12 @@ export default function InsuranceSection() {
 
       <div className="ins-list">
         {insurances.map(ins => (
-          <InsuranceCard key={ins.id} ins={ins} onUpdate={updateInsurance} onRemove={removeInsurance} />
+          <InsuranceCard key={ins.id} ins={ins} onUpdate={updateInsurance} onRemove={removeInsurance}
+            closed={closedMap[ins.name]}
+            onClosedChange={v => {
+              setClosedMap(m => { const n = { ...m }; if (v) n[ins.name] = v; else delete n[ins.name]; return n })
+              setSaveStatus('idle')
+            }} />
         ))}
         {insurances.length === 0 && (
           <p className="ins-empty">「＋ 保険を追加」で外貨保険を登録してください</p>

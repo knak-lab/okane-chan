@@ -7,6 +7,7 @@ import {
 import { gasApi, isGasReady } from '../utils/gasApi'
 import { fromGas } from '../utils/insuranceUtils'
 import InsuranceSection from './InsuranceSection'
+import { loadInsClosed, isClosed } from '../utils/insClosed'
 import InvestmentSection from './InvestmentSection'
 import DCSection from './DCSection'
 import PensionSection from './PensionSection'
@@ -124,7 +125,9 @@ export default function AssetSummary() {
       let insMasterCount = 0
       if (insRes.status === 'fulfilled') {
         const usdJpy      = fxRes.status === 'fulfilled' ? (fxRes.value?.rates?.JPY || 150) : 150
-        const insurances  = fromGas(insRes.value)
+        // 解約済み（受け取り済み）の保険は、受け取ったお金が預金に入っているので合計に入れない
+        const closed      = await loadInsClosed()
+        const insurances  = fromGas(insRes.value).filter(ins => !isClosed(closed, ins.name))
         insMasterCount    = insurances.length
         const currentYear = new Date().getFullYear()
 

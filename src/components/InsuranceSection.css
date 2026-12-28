@@ -300,3 +300,6 @@
   .ins-field { flex-wrap: wrap; }
   .ins-field-label { width: 100%; }
 }
+
+.ins-closed-badge { background: #eef2f7; color: #4b5563; border-radius: 999px; padding: 1px 8px; font-size: 0.75rem; }
+.ins-field--closed span:last-child { font-size: 0.85rem; }
