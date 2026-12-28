@@ -354,6 +354,7 @@ const MODEL_ASSUMPTIONS = [
   '投信は「投信の計画」の積立（月額・年齢の範囲）と取り崩し（年額）どおりに動かす。計画が無ければ資産タブの積立額を退職まで続ける',
   '子どもの生活費（教育費以外）・妊活・固定資産税・臨時の収入/支出はライフイベントで入れた分だけ。家具・家電・引越し（homestの暮らしの準備）は購入の年の特別費（臨時）。臨時の分は物価上昇を掛けない',
   '債券・一時払いの外貨建て保険は、買う年に預金から移し、利回りで毎年増え、売る年に預金へ戻す（為替・解約控除・税金は考えない）',
+  '「手元に残す預金」を決めると、預金がその額を下回る年は 債券 → 投信 を崩してその額まで戻す（崩せる分がなければ下回る）',
   'お金が足りないときは 預金 → 外貨保険（一部解約。返戻金・保険料も同じ割合で減る）→ 債券 → 投信 の順に崩す。DCは受け取るまで崩せない。それでも足りない分は「足りない額」として累積する（借入の利息は考えない）',
   '家は「土地（値上がり率）＋建物（耐用年数で残存割合まで直線で減る）− ローン残高」を純資産として別に表示。生活費には使えないので、使えるお金・資産が尽きる年齢・合格ラインには入れない',
   '収入は「収入の切り替え」（◯歳から 年◯円）どおり。昇給率・物価は掛けない。妻は切り替えの年齢までは末っ子の年齢ごとの段階の額（その年の総額。足し上げない）。旧形式では、収入は「60歳以降の働き方」どおり（夫婦それぞれの年齢で、昇進などの昇給・昇給停止・減額・65歳以降の年収・引退）。昇給は「◯年後に手取り年◯円になる」で入れ、その年からは指定額に伸び率と減額の割合を掛ける。65歳以降の年収は物価では増やさない',
@@ -375,7 +376,9 @@ function runSim(p, events) {
           insuranceLumps = [], retireExpenseRate = 100,
           fundAssets = 0, dcAssets = 0, dcReceiveAge = 60, dcMode = 'lump', dcYears = 10, dcReturnRate = null,
           work = DEFAULT_WORK, insurancePremiums = [], insuranceValues = {},
-          childAllowance = true, fundPlan = null, bonds = [], yutoriUntilAge = 0, incomeBasis = 'net' } = p
+          childAllowance = true, fundPlan = null, bonds = [], yutoriUntilAge = 0, incomeBasis = 'net', minCash = 0 } = p
+  // 手元に残したい預金。下回りそうな年は、債券 → 投信 を崩して預金をこの額まで戻す（できる範囲で）
+  const cashFloor = Math.max(0, Number(minCash) || 0)
   // 収入を額面で入れているときは、人ごとに手取りに直してから使う
   const toNet = incomeBasis === 'gross' ? netOf : (v) => v
   if (endAge < startAge) return []
@@ -573,7 +576,8 @@ function runSim(p, events) {
     cash   += Math.max(0, cash) * rCash + annualIncome + allowance + extraIncome - fundInvest - annualExpense + annualPension - eventCost - premium + lump + dcPay + withdrawn - bondBuy + bondSell
     let autoIns = 0
     let autoInvest = 0
-    // 足りないときに崩す順番：預金 → 外貨保険（一部解約）→ 投信。DCは受け取るまで崩せない
+    // 足りないときに崩す順番：預金 → 外貨保険（一部解約。預金がマイナスのときだけ）→ 債券 → 投信。DCは受け取るまで崩せない
+    // 債券・投信は、預金が「手元に残す預金」を下回るときにも崩して、その額まで戻す
     // 保険を計画的にやめるなら、LPの外貨保険で保険ごとに「受け取る年」を指定する（ここは預金が尽きたときの備え）
     const insNext = (insuranceValues[age + 1] || 0) * insFactor
     if (cash < 0 && insNext > 0) {
@@ -583,15 +587,15 @@ function runSim(p, events) {
       autoIns = draw
     }
     let autoBond = 0
-    for (let j = 0; j < bondBal.length && cash < 0; j++) {
-      const draw = Math.min(bondBal[j], -cash)
+    for (let j = 0; j < bondBal.length && cash < cashFloor; j++) {
+      const draw = Math.min(bondBal[j], cashFloor - cash)
       if (draw <= 0) continue
       bondBal[j] -= draw
       cash += draw
       autoBond += draw
     }
-    if (cash < 0 && invest > 0) {
-      const draw = Math.min(invest, -cash)
+    if (cash < cashFloor && invest > 0) {
+      const draw = Math.min(invest, cashFloor - cash)
       invest -= draw
       cash   += draw
       autoInvest = draw
@@ -1232,6 +1236,7 @@ export default function SimTab() {
     pensionMonthsWife: 0,
     retireExpenseRate: 100, // 退職後の生活費（現役時に対する割合）
     minMonths:       6,     // 合格ライン：手元のお金が生活費の何か月分を割らないか
+    minCash:         0,     // 手元に残す預金（下回る年は債券・投信を崩して戻す）
     childAllowance:  true,  // 児童手当を収入に入れる
     targetAtEnd:     0,     // 合格ライン：想定寿命の年に残したい額（使えるお金）
     dcReceiveAge:    60,    // DC（退職金）を受け取る年齢
@@ -1680,6 +1685,7 @@ export default function SimTab() {
     pensionMonthly:  pensionMeMonthly,
     insuranceLumps:  [...insPolicies.filter(x => x.jpy > 0).map(x => ({ age: x.receiveAge, amount: x.jpy })), ...yenPlan.lumps],
     retireExpenseRate: params.retireExpenseRate,
+    minCash:         params.minCash,
     work,
     insurancePremiums: [...insPolicies.filter(x => x.times > 0), ...yenPlan.premiums],
     insuranceValues: allInsValues,
@@ -1735,6 +1741,14 @@ export default function SimTab() {
 
   const retireAssets     = sim.find(d => d.age === retireAge)?.assets ?? 0
   const plan             = checkPlan(sim, Number(params.minMonths) || 0, Number(params.targetAtEnd) || 0)
+  // 預金が「手元に残す預金」を下回る年（年末の預金で見る）。合格・不合格には入れない目安
+  const cashLow = Number(params.minCash) > 0
+    ? sim.filter(d => d.flow && d.flow.endCash < Number(params.minCash) - 1).map(d => d.age) : []
+  const cashLowText = (() => {
+    const r = []
+    for (const a of cashLow) { const l = r[r.length - 1]; if (l && a === l[1] + 1) l[1] = a; else r.push([a, a]) }
+    return r.map(([a, b]) => (a === b ? `${a}歳` : `${a}〜${b}歳`)).join('・')
+  })()
   const homeAtEnd        = sim.length ? sim[sim.length - 1].home : 0
   const zeroAge          = findZeroAge(sim)
   // 月の生活費＝安心＋彩り＋家賃＋ときめき＋冒険の月割り
@@ -1868,6 +1882,10 @@ export default function SimTab() {
           <ul className="sim-pass-list">
             <li>{plan.lowYears.length === 0 ? '✓' : '✗'} 手元のお金（預金＋投信＋外貨保険）が生活費の{params.minMonths}か月分を割らない
               {plan.lowYears.length > 0 && <strong>：{plan.lowRanges.join('・')}で下回る</strong>}</li>
+            {Number(params.minCash) > 0 && (
+              <li>{cashLow.length === 0 ? '✓' : '⚠'} 預金が{man(Number(params.minCash))}を割らない（目安）
+                {cashLow.length > 0 && <strong>：{cashLowText}で下回る（一時的なら許容）</strong>}</li>
+            )}
             <li>{plan.endOk ? '✓' : '✗'} {plan.endAge}歳で使えるお金が{fmt(params.targetAtEnd)}以上残る
               <strong>：{fmtSign(plan.endAssets)}</strong></li>
           </ul>
@@ -1969,6 +1987,10 @@ export default function SimTab() {
               ))}
               <Area type="monotone" dataKey="short" name="足りない額" fill={SHORT_COLOR} fillOpacity={0.75} stroke="#fff" strokeWidth={1.5} isAnimationActive={false} />
               <ReferenceLine y={0} stroke="#888" />
+              {Number(params.minCash) > 0 && (
+                <ReferenceLine y={Number(params.minCash)} stroke="#2f80ed" strokeDasharray="4 4"
+                  label={{ value: `預金 ${man(Number(params.minCash))}`, position: 'insideTopLeft', fill: '#2f80ed', fontSize: 11 }} />
+              )}
               <Line type="monotone" dataKey="total" name="使えるお金の合計" stroke="#1f2328" strokeWidth={2} dot={false} isAnimationActive={false} />
               <ReferenceLine x={retireAge} stroke="#003087" strokeDasharray="5 3"
                 label={{ value: `定年 ${retireAge}歳`, position: 'insideTopRight', fontSize: 10, fill: '#003087' }} />
@@ -2013,6 +2035,7 @@ export default function SimTab() {
         <div className="sim-subhead">合格ライン</div>
         <div className="sim-fields">
           <Field label="手元のお金の下限" unit="か月分" note="預金＋投信＋外貨保険が、その年の生活費の何か月分を割らないか" value={params.minMonths} onChange={setP('minMonths')} />
+          <Field label="手元に残す預金" unit="円" wide note="できる限りこの額を預金で持つ。下回る年は債券→投信を崩して戻す。0なら使わない" value={params.minCash || 0} onChange={setP('minCash')} />
           <Field label="最後に残したい額" unit="円" note={`想定寿命（${lifeExpectancy}歳）の年の使えるお金`} wide value={params.targetAtEnd} onChange={setP('targetAtEnd')} />
         </div>
       </Section>
