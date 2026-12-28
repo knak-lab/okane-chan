@@ -127,7 +127,9 @@ export function planChecks(lp) {
   if (p.retireAge < p.pensionStartAge) add('warn', `${p.retireAge}〜${p.pensionStartAge}歳の${p.pensionStartAge - p.retireAge}年間はあなたの年金がない`)
 
   // 合格ライン（手元のお金・最後に残る額）と、崩しても足りない額
-  if (r.plan?.lowYears?.length) add('warn', `手元のお金（預金＋投信＋外貨保険）が生活費の${r.minMonths}か月分を下回る：${r.plan.lowRanges.join('・')}`)
+  if (r.plan?.lowYears?.length) add('warn', r.passCash > 0
+    ? `年末の預金が合格ライン（${Math.round(r.passCash / 10_000).toLocaleString()}万）を下回る：${r.plan.lowRanges.join('・')}`
+    : `手元のお金（預金＋投信＋外貨保険）が生活費の${r.minMonths}か月分を下回る：${r.plan.lowRanges.join('・')}`)
   if (r.plan && !r.plan.endOk) add('warn', `${r.plan.endAge}歳で使えるお金が ${yen(r.plan.endAssets)}（残したい額 ${yen(r.targetAtEnd)} に届かない）`)
   if (r.plan?.maxShort < 0) add('ng', `預金・投信・外貨保険を崩しても、最大で ${yen(r.plan.maxShort)} 足りない（グラフの赤）`)
 
@@ -298,9 +300,11 @@ export function runWhatIfs(simParams, events, simulate, whatIfs, judge) {
   }
 }
 
-// 合格ライン：①手元のお金（預金＋投信＋外貨保険＋債券。DCと家は除く）が生活費の○か月分を割らない ②最後の年に○円以上残る
-export function checkPlan(series, minMonths, target) {
+// 合格ライン：①年末の預金が○円を割らない（passCash>0のとき）。0なら 手元のお金（預金＋投信＋外貨保険＋債券。DCと家は除く）が生活費の○か月分を割らない
+// ②最後の年に○円以上残る
+export function checkPlan(series, minMonths, target, passCash = 0) {
   const lowYears = series.filter(d => {
+    if (passCash > 0) return (d.flow ? d.flow.endCash : d.cash) < passCash - 1
     const handy = d.cash + d.invest + d.ins + (d.bond || 0)
     return handy < (d.expense || 0) / 12 * minMonths
   }).map(d => d.age)
