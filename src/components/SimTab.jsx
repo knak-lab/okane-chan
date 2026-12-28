@@ -8,6 +8,7 @@ import { surrenderAtYears, BIRTH_YEAR, defaultPayEndYear } from '../utils/insura
 import { HOMEST_EMBED_URL, fromHomest } from '../utils/homest'
 import { FP_PLAN, FP_PLAN_LABEL, BACKUP_TYPE } from '../utils/fpPlan'
 import { netOf, grossOf } from '../utils/takeHome'
+import { loadInsClosed, isClosed } from '../utils/insClosed'
 import { BUCKET_CONFIG } from '../config/budget'
 import AIChat from './AIChat'
 import LPCheck from './LPCheck'
@@ -1480,7 +1481,9 @@ export default function SimTab() {
       const usdJpy = rateRes?.rates?.JPY || 150
       const currentAgeNow = new Date().getFullYear() - BIRTH_YEAR
       const { masters: insMasters = [], surrenderValues: svRows = [], payments: insPayments = [] } = insRes || {}
-      setInsData({ masters: insMasters, surrenderValues: svRows, payments: insPayments, usdJpy })
+      // 解約済み（受け取り済み）の保険はライフプランに入れない（受け取ったお金は預金に入っている）
+      const insClosed = await loadInsClosed()
+      setInsData({ masters: insMasters.filter(m => !isClosed(insClosed, m['保険名'])), surrenderValues: svRows, payments: insPayments, usdJpy })
 
       // 鮮度チェック用の明細（口座・投信・DCごとに、金額が入っている最新の月）
       const latestNonBlank = (recs, monthKey, valueKey) => [...recs]
