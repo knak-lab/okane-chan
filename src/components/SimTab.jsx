@@ -20,12 +20,40 @@ import {
 import './SimTab.css'
 
 // ─── 定数 ───────────────────────────────────────
-const EDU_COST = {
-  'オール公立':                 10_000_000,
-  '中学まで公立・高校以降私立': 15_000_000,
-  '中学から私立':               18_000_000,
-  'オール私立':                 23_000_000,
+// 教育費は学校の段階ごとに、その年齢の年にかかる額（円/年）。大学は入学の年に入学費用を足す
+//   幼稚園〜高校：文部科学省「令和7年度 子供の学習費調査」の学習費総額（学校教育費＋給食費＋学校外活動費）の年額
+//   大学：日本政策金融公庫「教育費負担の実態調査」（令和3年度）の入学費用・在学費用の目安（国公立／私立文系）
+const EDU_STAGE = {
+  kinder: { from: 3,  to: 5,  pub: 189_323, pri: 398_051 },
+  elem:   { from: 6,  to: 11, pub: 385_555, pri: 2_039_850 },
+  junior: { from: 12, to: 14, pub: 564_208, pri: 1_814_210 },
+  high:   { from: 15, to: 17, pub: 596_459, pri: 1_209_430 },
+  univ:   { from: 18, to: 21, pub: 1_035_000, pri: 1_520_000, entryPub: 672_000, entryPri: 818_000 },
 }
+// コースごとに、どの段階を私立にするか
+const EDU_PLAN = {
+  'オール公立':                 { kinder: 'pub', elem: 'pub', junior: 'pub', high: 'pub', univ: 'pub' },
+  '中学まで公立・高校以降私立': { kinder: 'pub', elem: 'pub', junior: 'pub', high: 'pri', univ: 'pri' },
+  '中学から私立':               { kinder: 'pri', elem: 'pub', junior: 'pri', high: 'pri', univ: 'pri' },
+  'オール私立':                 { kinder: 'pri', elem: 'pri', junior: 'pri', high: 'pri', univ: 'pri' },
+}
+// その子の、その年齢の年の教育費
+function eduCostAt(plan, age) {
+  const p = EDU_PLAN[plan] || EDU_PLAN['オール公立']
+  for (const [k, st] of Object.entries(EDU_STAGE)) {
+    if (age < st.from || age > st.to) continue
+    let v = st[p[k]]
+    if (k === 'univ' && age === st.from) v += p[k] === 'pri' ? st.entryPri : st.entryPub
+    return v
+  }
+  return 0
+}
+// コースの合計（3〜21歳）。表示用
+const EDU_COST = Object.fromEntries(Object.keys(EDU_PLAN).map(k => {
+  let sum = 0
+  for (let a = 3; a <= 21; a++) sum += eduCostAt(k, a)
+  return [k, sum]
+}))
 const EDU_KEYS = Object.keys(EDU_COST)
 const SETTINGS_TYPE = 'LP設定'  // PJデータシートの種別名
 const SETTINGS_STATUS_LABEL = {
@@ -359,7 +387,7 @@ const MODEL_ASSUMPTIONS = [
   '収入は「収入の切り替え」（◯歳から 年◯円）どおり。昇給率・物価は掛けない。妻は切り替えの年齢までは末っ子の年齢ごとの段階の額（その年の総額。足し上げない）。旧形式では、収入は「60歳以降の働き方」どおり（夫婦それぞれの年齢で、昇進などの昇給・昇給停止・減額・65歳以降の年収・引退）。昇給は「◯年後に手取り年◯円になる」で入れ、その年からは指定額に伸び率と減額の割合を掛ける。65歳以降の年収は物価では増やさない',
   '働きながら年金を受け取っても減らさない（在職老齢年金の減額は考えない）。退職金・生活費の切り替えは「退職予定年齢」で行う',
   'あなたの年金は65歳の見込み額を元に、繰下げは1か月0.7%増・繰上げは1か月0.4%減で計算（妻の年金は、見込み額を入れるときは入力した額のまま、自動計算では妻も同じく増減）。自動計算は定期便のこれまでの分＋これからの年収で厚生年金・基礎年金を足す（額面は手取り÷0.77で推計）',
-  '教育費は子が6〜22歳の16年間に均等割り。児童手当（0〜2歳 月1.5万・3〜18歳 月1万）は収入に入れる。高校/大学無償化・奨学金は入っていない',
+  '教育費は学校の段階ごとにその年にかかる額（幼稚園3〜5歳・小6〜11・中12〜14・高15〜17・大学18〜21歳。大学は入学の年に入学費用。文科省・日本政策金融公庫の調査の平均）。児童手当（0〜2歳 月1.5万・3〜18歳 月1万）は収入に入れる。高校/大学無償化・奨学金は入っていない',
   '医療費・介護費・老人ホームなど高齢期の特別支出は入っていない（生活費×退職後割合のみ）',
   '借入金は 土地＋建物＋諸経費−頭金（諸経費もローンに入れ、頭金で相殺）。購入の年に現金で払うのは頭金だけ',
   '住宅ローン控除は「年末のローン残高（借入限度額まで）× 0.7%」を購入から13年間、税金が戻る収入として入れる（払う税金より多くは戻らない点は考えていない）。固定資産税（月額維持費に含めていなければ）・団信・繰上げ返済は入っていない',
@@ -466,8 +494,9 @@ function runSim(p, events) {
             if (childAge >= Number(st.fromAge) && childAge <= Number(st.toAge)) cost('childLiving', (Number(st.monthly) || 0) * 12 * infl)
           }
         }
-        if (childAge >= 6 && childAge < 22) {
-          cost('edu', EDU_COST[child.edu] / 16 * infl)
+        // 教育費：幼稚園（3歳）〜大学（21歳）を学校の段階ごとに。高校・大学の年が重くなる
+        if (childAge >= 3 && childAge <= 21) {
+          cost('edu', eduCostAt(child.edu, childAge) * infl)
         }
       }
       const c = events.car
