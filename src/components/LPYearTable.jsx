@@ -10,7 +10,7 @@ const man = (v) => {
 }
 
 // 詳細の列（見出しのまとまり → 列）
-const DETAIL = [
+export const DETAIL = [
   { group: '収入', cls: 'in', cols: [
     ['incomeMe', 'あなた'], ['incomeWife', '妻'], ['pension', '年金'],
     ['allowance', '児童手当'], ['loanDeduct', 'ローン控除'], ['otherIncome', '臨時・贈与・返戻・DC'],

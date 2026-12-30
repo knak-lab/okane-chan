@@ -434,3 +434,15 @@
 .sim-dialog-total td { font-weight: 700; border-bottom: none; }
 .sim-dialog-note { font-size: 0.74rem; color: #57606a; margin: 8px 0 0; line-height: 1.5; }
 .sim-dialog-close { display: block; margin: 14px auto 0; padding: 6px 24px; border: 1px solid #c9d3e6; border-radius: 999px; background: #fff; color: #003087; font-weight: 600; cursor: pointer; }
+
+/* 将来タブの書き出し（コピーできなかったときに出す） */
+.sim-export-text {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 8px;
+  font-size: 11px;
+  font-family: ui-monospace, monospace;
+  border: 1px solid #d0d7de;
+  border-radius: 8px;
+  padding: 8px;
+}

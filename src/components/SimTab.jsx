@@ -13,6 +13,7 @@ import { BUCKET_CONFIG } from '../config/budget'
 import AIChat from './AIChat'
 import LPCheck from './LPCheck'
 import LPYearTable from './LPYearTable'
+import { buildLpExport, copyText } from '../utils/lpExport'
 import useFullscreen from '../utils/useFullscreen'
 import {
   DEFAULT_WHATIFS, toYM, dataChecks, planChecks, runWhatIfs, whatIfField, checkPlan, seekAll,
@@ -1362,6 +1363,8 @@ export default function SimTab() {
 
   // FPプランの前提を入れる。今の設定を控えとしてスプシに保存してから上書きする
   const [fpMsg, setFpMsg] = useState('')
+  const [exportMsg, setExportMsg] = useState('')
+  const [exportText, setExportText] = useState('')  // コピーできなかったときに画面に出す
   const applyFpPlan = async () => {
     if (!window.confirm(`${FP_PLAN_LABEL}の前提で、ライフプランの設定を上書きします。\n初めて入れる前の設定は「${BACKUP_TYPE}」として保存してあり、あとで戻せます。よろしいですか？`)) return
     try {
@@ -1859,6 +1862,33 @@ export default function SimTab() {
     },
   }
 
+  // 将来タブの書き出し（判定・チェック・年ごとの表・設定をテキストにしてコピー）
+  const exportLp = async () => {
+    const passN = Number(params.passCash) || 0
+    const judgeLines = [
+      plan.ok ? '✅ 合格ラインを満たしています' : '❌ 合格ラインに届いていません',
+      `${plan.lowYears.length === 0 ? '✓' : '✗'} ${passN > 0 ? `年末の預金が${man(passN)}を割らない` : `手元のお金が生活費の${params.minMonths}か月分を割らない`}${plan.lowYears.length > 0 ? `：${plan.lowRanges.join('・')}で下回る` : ''}`,
+      ...(Number(params.minCash) > 0
+        ? [`${cashLow.length === 0 ? '✓' : '⚠'} 注意ライン：年末の預金が${man(Number(params.minCash))}を割らない${cashLow.length > 0 ? `：${cashLowText}で下回る` : ''}`] : []),
+      `${plan.endOk ? '✓' : '✗'} ${plan.endAge}歳で使えるお金が${fmt(params.targetAtEnd)}以上残る：${fmtSign(plan.endAssets)}`,
+    ]
+    const homeLine = homeEff.enabled
+      ? `家：借入 ${fmt(loanPrincipal(homeEff))}・${homeEff.loanYears}年・金利${homeEff.loanRate}%・月々 ${fmt(annualLoanPayment(loanPrincipal(homeEff), homeEff.loanRate, homeEff.loanYears) / 12)}（土地・建物は${homestLinked ? ' homest 連動' : '手入力'}）`
+      : ''
+    const text = buildLpExport({
+      sim, wifeAge: params.wifeAge, kids: [child1, child2], judgeLines, checks,
+      settings: JSON.parse(settingsJson), vals, homeLine,
+    })
+    if (await copyText(text)) {
+      setExportText('')
+      setExportMsg('コピーしました。チャットに貼り付けてください')
+    } else {
+      setExportText(text)
+      setExportMsg('自動でコピーできませんでした。下の枠を長押しして全部選んでコピーしてください')
+    }
+    setTimeout(() => setExportMsg(m => (m.startsWith('コピーしました') ? '' : m)), 4000)
+  }
+
   const setP = (key) => (v) => setParams(p => ({ ...p, [key]: v }))
   const setV = (key) => (v) => setVals(p => ({ ...p, [key]: v }))
   const dcAtRetire = sim.find(d => d.age === retireAge)?.dc ?? 0
@@ -1891,6 +1921,14 @@ export default function SimTab() {
             </button>
             {loadMsg && <span className={`load-msg load-msg--${loadStatus}`}>{loadMsg}</span>}
           </div>
+        )}
+        <div className="sim-load-bar">
+          <button type="button" className="sim-choice-btn" onClick={exportLp}>📤 書き出し（コピー）</button>
+          {exportMsg && <span className="load-msg">{exportMsg}</span>}
+        </div>
+        {exportText && (
+          <textarea className="sim-export-text" readOnly value={exportText}
+            onFocus={e => e.target.select()} rows={8} />
         )}
         {isGasReady() && settingsLoaded && (
           <div className="sim-load-bar">
